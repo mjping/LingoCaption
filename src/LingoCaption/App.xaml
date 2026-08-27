@@ -1,0 +1,59 @@
+<Application x:Class="LingoCaption.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             StartupUri="MainWindow.xaml"
+             ShutdownMode="OnLastWindowClose">
+    <Application.Resources>
+        <Color x:Key="WindowColor">#10131A</Color>
+        <Color x:Key="PanelColor">#181D27</Color>
+        <Color x:Key="BorderColor">#2A3242</Color>
+        <Color x:Key="PrimaryColor">#6C8CFF</Color>
+        <SolidColorBrush x:Key="WindowBrush" Color="{StaticResource WindowColor}" />
+        <SolidColorBrush x:Key="PanelBrush" Color="{StaticResource PanelColor}" />
+        <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}" />
+        <SolidColorBrush x:Key="PrimaryBrush" Color="{StaticResource PrimaryColor}" />
+
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#E8ECF5" />
+            <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
+        </Style>
+        <Style TargetType="Control">
+            <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI" />
+            <Setter Property="FontSize" Value="14" />
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Foreground" Value="#F4F6FB" />
+            <Setter Property="Background" Value="#111620" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="CaretBrush" Value="White" />
+        </Style>
+        <Style TargetType="PasswordBox">
+            <Setter Property="Foreground" Value="#F4F6FB" />
+            <Setter Property="Background" Value="#111620" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderBrush}" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="CaretBrush" Value="White" />
+        </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="Foreground" Value="#111620" />
+            <Setter Property="Background" Value="#EEF2FA" />
+            <Setter Property="Padding" Value="8,6" />
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Foreground" Value="#DDE3EF" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Foreground" Value="White" />
+            <Setter Property="Background" Value="{StaticResource PrimaryBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="22,10" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style x:Key="SecondaryButton" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+            <Setter Property="Background" Value="#2A3242" />
+        </Style>
+    </Application.Resources>
+</Application>

@@ -1,0 +1,91 @@
+using System.IO;
+using System.Text.Json;
+using LingoCaption.Models;
+
+namespace LingoCaption.Services;
+
+public sealed class ApplicationConfigurationService
+{
+    private const string BaseFileName = "appsettings.json";
+    private const string LocalFileName = "appsettings.local.json";
+
+    private readonly string _baseDirectory;
+    private readonly JsonSerializerOptions _jsonOptions = new()
+    {
+        AllowTrailingCommas = true,
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip
+    };
+
+    public ApplicationConfigurationService(string? baseDirectory = null)
+    {
+        _baseDirectory = baseDirectory ?? AppContext.BaseDirectory;
+    }
+
+    public AliyunBailianOptions LoadAliyunBailianOptions()
+    {
+        var values = new MutableAliyunBailianOptions();
+        ApplyConfiguration(Path.Combine(_baseDirectory, BaseFileName), values, required: true);
+        ApplyConfiguration(Path.Combine(_baseDirectory, LocalFileName), values, required: false);
+
+        return new AliyunBailianOptions
+        {
+            ApiKey = values.ApiKey ?? string.Empty,
+            WorkspaceId = values.WorkspaceId ?? string.Empty,
+            Region = values.Region ?? "cn-beijing",
+            Model = values.Model ?? "qwen3.5-livetranslate-flash-realtime"
+        };
+    }
+
+    private void ApplyConfiguration(
+        string path,
+        MutableAliyunBailianOptions destination,
+        bool required)
+    {
+        if (!File.Exists(path))
+        {
+            if (required)
+            {
+                throw new InvalidOperationException($"缺少应用配置文件：{Path.GetFileName(path)}。");
+            }
+
+            return;
+        }
+
+        try
+        {
+            var file = JsonSerializer.Deserialize<ApplicationConfigurationFile>(
+                File.ReadAllText(path),
+                _jsonOptions);
+            var source = file?.AliyunBailian;
+            if (source is null)
+            {
+                return;
+            }
+
+            destination.ApiKey = source.ApiKey ?? destination.ApiKey;
+            destination.WorkspaceId = source.WorkspaceId ?? destination.WorkspaceId;
+            destination.Region = source.Region ?? destination.Region;
+            destination.Model = source.Model ?? destination.Model;
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException(
+                $"应用配置文件 {Path.GetFileName(path)} 不是有效的 JSON。",
+                ex);
+        }
+    }
+
+    private sealed class ApplicationConfigurationFile
+    {
+        public MutableAliyunBailianOptions? AliyunBailian { get; set; }
+    }
+
+    private sealed class MutableAliyunBailianOptions
+    {
+        public string? ApiKey { get; set; }
+        public string? WorkspaceId { get; set; }
+        public string? Region { get; set; }
+        public string? Model { get; set; }
+    }
+}
