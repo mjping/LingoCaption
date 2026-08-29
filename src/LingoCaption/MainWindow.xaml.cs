@@ -97,6 +97,7 @@ public partial class MainWindow : Window
             _settingsService.Save(settings);
 
             EnsureOverlay(settings);
+            _overlay!.ShowSession();
             await _controller.StartAsync(new TranslationSessionOptions(
                 settings.Mode,
                 settings.SourceLanguage,
@@ -110,6 +111,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            _overlay?.HideSession();
             SetStatus("启动失败");
             MessageBox.Show(ex.Message, "无法开始字幕会话", MessageBoxButton.OK, MessageBoxImage.Warning);
             ApplyRunningState(isRunning: false);
@@ -153,17 +155,25 @@ public partial class MainWindow : Window
     private void Controller_SubtitleUpdated(object? sender, SubtitleUpdate update)
     {
         // 捕获和 WebSocket 回调都不保证位于 UI 线程。
-        Dispatcher.Invoke(() => _overlay?.UpdateSubtitle(update));
+        Dispatcher.BeginInvoke(() => _overlay?.UpdateSubtitle(update));
     }
 
     private void Controller_StatusChanged(object? sender, string status)
     {
-        Dispatcher.Invoke(() => SetStatus(status));
+        Dispatcher.BeginInvoke(() =>
+        {
+            SetStatus(status);
+            if (status.Contains("中断", StringComparison.Ordinal))
+            {
+                _overlay?.HideSession();
+            }
+        });
     }
 
     private async Task StopSessionAsync()
     {
         ApplyRunningState(isRunning: true, isBusy: true);
+        _overlay?.HideSession();
         try
         {
             await _controller.StopAsync();
@@ -186,7 +196,6 @@ public partial class MainWindow : Window
         {
             _overlay = new OverlayWindow();
             _overlay.Closed += (_, _) => _overlay = null;
-            _overlay.Show();
         }
 
         _overlay.Configure(settings.Mode, settings.ShowSourceText, settings.SubtitleFontSize);
