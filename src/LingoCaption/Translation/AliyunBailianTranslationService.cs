@@ -42,6 +42,10 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
     private string _primaryText = string.Empty;
     private string _secondaryText = string.Empty;
     private bool _primaryIsFinal;
+    private bool _secondaryIsFinal;
+    private string _lastPublishedPrimaryText = string.Empty;
+    private string _lastPublishedSecondaryText = string.Empty;
+    private bool _lastPublishedIsFinal;
 
     public AliyunBailianTranslationService(AliyunBailianOptions providerOptions)
     {
@@ -105,9 +109,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 _sessionMode = options.Mode;
                 _requestSourceText = options.Mode == TranslationSessionOptions.SessionMode.Translation
                     && options.RequestSourceText;
-                _primaryText = string.Empty;
-                _secondaryText = string.Empty;
-                _primaryIsFinal = false;
+                ResetSubtitleState();
                 _audioBacklogReported = 0;
             }
 
@@ -326,9 +328,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     _receiveTask = null;
                     _sessionFinished = null;
                     _requestSourceText = false;
-                    _primaryText = string.Empty;
-                    _secondaryText = string.Empty;
-                    _primaryIsFinal = false;
+                    ResetSubtitleState();
                 }
             }
         }
@@ -376,7 +376,10 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         {
             type = "server_vad",
             threshold = 0.2,
-            silence_duration_ms = 500
+            // 翻译需要更完整的上下文；纯字幕保留略快的断句速度。
+            silence_duration_ms = options.Mode == TranslationSessionOptions.SessionMode.Translation
+                ? 1000
+                : 800
         };
 
         // 捕获格式、ASR 输入格式和采样率必须同步修改，否则会导致识别速度或音高异常。
@@ -521,24 +524,23 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
             case "input_audio_buffer.speech_started":
                 // 服务端 VAD 检测到新语音段时清除上一段的字幕聚合状态。
-                _primaryText = string.Empty;
-                _secondaryText = string.Empty;
-                _primaryIsFinal = false;
+                ResetSubtitleState();
                 break;
 
             case "conversation.item.input_audio_transcription.text":
-                // text 是当前稳定内容，stash 是仍可能被后续事件修订的尾部内容。
-                var partialTranscription = ReadString(root, "text") + ReadString(root, "stash");
+                // 只发布已确认的 text；stash 是可能被后续事件反复修订的临时尾部。
+                var stableTranscription = ReadString(root, "text");
                 if (_sessionMode == TranslationSessionOptions.SessionMode.Caption)
                 {
-                    _primaryText = partialTranscription;
+                    _primaryText = stableTranscription;
                     _primaryIsFinal = false;
-                    PublishSubtitle(isFinal: false);
+                    PublishSubtitle();
                 }
                 else if (_requestSourceText)
                 {
-                    _secondaryText = partialTranscription;
-                    PublishSubtitle(_primaryIsFinal);
+                    _secondaryText = stableTranscription;
+                    _secondaryIsFinal = false;
+                    PublishSubtitle();
                 }
                 break;
 
@@ -548,12 +550,13 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 {
                     _primaryText = completedTranscription;
                     _primaryIsFinal = true;
-                    PublishSubtitle(isFinal: true);
+                    PublishSubtitle();
                 }
                 else if (_requestSourceText)
                 {
                     _secondaryText = completedTranscription;
-                    PublishSubtitle(_primaryIsFinal);
+                    _secondaryIsFinal = true;
+                    PublishSubtitle();
                 }
                 break;
 
@@ -563,10 +566,10 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     break;
                 }
 
-                // 局部译文立即发布以降低视觉延迟，最终事件会再次覆盖完整文本。
-                _primaryText = ReadString(root, "text") + ReadString(root, "stash");
+                // 实时性要求低于稳定性，因此不展示可能被后续事件修订的 stash。
+                _primaryText = ReadString(root, "text");
                 _primaryIsFinal = false;
-                PublishSubtitle(isFinal: false);
+                PublishSubtitle();
                 break;
 
             case "response.text.done":
@@ -577,7 +580,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
                 _primaryText = ReadString(root, "text");
                 _primaryIsFinal = true;
-                PublishSubtitle(isFinal: true);
+                PublishSubtitle();
                 break;
 
             case "conversation.item.input_audio_transcription.failed":
@@ -599,7 +602,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         }
     }
 
-    private void PublishSubtitle(bool isFinal)
+    private void PublishSubtitle()
     {
         // 两类事件到达顺序不固定，因此每次发布当前可用的完整快照。
         if (string.IsNullOrWhiteSpace(_primaryText)
@@ -608,13 +611,37 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             return;
         }
 
+        var primaryText = _primaryText.Trim();
+        var secondaryText = _secondaryText.Trim();
+        var isFinal = _primaryIsFinal && (!_requestSourceText || _secondaryIsFinal);
+        if (string.Equals(primaryText, _lastPublishedPrimaryText, StringComparison.Ordinal)
+            && string.Equals(secondaryText, _lastPublishedSecondaryText, StringComparison.Ordinal)
+            && isFinal == _lastPublishedIsFinal)
+        {
+            return;
+        }
+
+        _lastPublishedPrimaryText = primaryText;
+        _lastPublishedSecondaryText = secondaryText;
+        _lastPublishedIsFinal = isFinal;
         SubtitleUpdated?.Invoke(
             this,
             new SubtitleUpdate(
-                _primaryText.Trim(),
-                _secondaryText.Trim(),
+                primaryText,
+                secondaryText,
                 isFinal,
                 DateTimeOffset.Now));
+    }
+
+    private void ResetSubtitleState()
+    {
+        _primaryText = string.Empty;
+        _secondaryText = string.Empty;
+        _primaryIsFinal = false;
+        _secondaryIsFinal = false;
+        _lastPublishedPrimaryText = string.Empty;
+        _lastPublishedSecondaryText = string.Empty;
+        _lastPublishedIsFinal = false;
     }
 
     private string SanitizeProviderMessage(string message)

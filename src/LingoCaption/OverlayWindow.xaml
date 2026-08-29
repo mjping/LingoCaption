@@ -16,6 +16,7 @@
     <Grid Margin="18">
         <Border x:Name="SubtitlePanel"
                 VerticalAlignment="Bottom"
+                Visibility="Collapsed"
                 Padding="26,18"
                 CornerRadius="16"
                 Cursor="SizeAll"
@@ -27,6 +28,8 @@
                 <TextBlock x:Name="PrimaryText"
                            TextAlignment="Center"
                            TextWrapping="Wrap"
+                           TextTrimming="CharacterEllipsis"
+                           MaxHeight="126"
                            FontSize="34"
                            FontWeight="SemiBold"
                            Foreground="White">
@@ -37,6 +40,8 @@
                 <TextBlock x:Name="SecondaryText"
                            TextAlignment="Center"
                            TextWrapping="Wrap"
+                           TextTrimming="CharacterEllipsis"
+                           MaxHeight="48"
                            FontSize="20"
                            Foreground="#C4CAD7"
                            Margin="0,8,0,0"
