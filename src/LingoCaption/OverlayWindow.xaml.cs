@@ -33,9 +33,10 @@ public partial class OverlayWindow : Window
     private const double BacklogTargetSeconds = 1.5;
     private const double MaximumCatchUpReduction = 0.35;
     private const double ContextTextOpacity = 0.28;
-    private const double MaximumTentativeTailDisplayUnits = 6;
+    private const double MaximumTentativeTailDisplayUnits = 8;
     private const double PageAdvanceVerticalOffset = 6;
-    private static readonly TimeSpan PartialUpdateInterval = TimeSpan.FromMilliseconds(600);
+    private static readonly Brush TentativeTextForeground = Brushes.DarkGray;
+    private static readonly TimeSpan PartialUpdateInterval = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan PageAdvanceCheckInterval = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan MinimumStablePageHoldDuration =
         TimeSpan.FromMilliseconds(400);
@@ -58,6 +59,8 @@ public partial class OverlayWindow : Window
     private readonly SubtitleTextPaginator _secondaryPaginator = new();
     private readonly SubtitleFlowRateEstimator _flowRateEstimator = new();
     private readonly SortedDictionary<long, SubtitleUpdate> _queuedSegmentUpdates = [];
+    private readonly SubtitleInlinePresenter _primaryTextPresenter;
+    private readonly SubtitleInlinePresenter _secondaryTextPresenter;
     private TranslationSessionOptions.SessionMode _mode =
         TranslationSessionOptions.SessionMode.Translation;
     private bool _showSecondary;
@@ -72,6 +75,8 @@ public partial class OverlayWindow : Window
     public OverlayWindow()
     {
         InitializeComponent();
+        _primaryTextPresenter = new SubtitleInlinePresenter(PrimaryText);
+        _secondaryTextPresenter = new SubtitleInlinePresenter(SecondaryText);
         _clearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         _clearTimer.Tick += (_, _) =>
         {
@@ -215,7 +220,7 @@ public partial class OverlayWindow : Window
         }
 
         ClearSubtitleCore(resetSegmentState: true);
-        PrimaryText.Text = "正在监听系统声音…";
+        _primaryTextPresenter.ShowStableText("正在监听系统声音…");
         SubtitlePanel.Opacity = 0.86;
         SubtitlePanel.Visibility = Visibility.Visible;
         ShowOverlay();
@@ -243,26 +248,28 @@ public partial class OverlayWindow : Window
         }
 
         var presentedAt = DateTimeOffset.Now;
-        var primaryStableTextLength = update.PrimaryStableTextLength
-            ?? update.PrimaryText.Length;
-        var primaryPredictedStableTextLength = update.PrimaryPredictedStableTextLength
-            ?? primaryStableTextLength;
-        var primaryMaximumVisibleTextLength = GetTentativePreviewEnd(
-            update.PrimaryText,
-            primaryPredictedStableTextLength);
+        // 稳定前缀正常显示，短暂的待确认尾部立即以灰色显示。
+        var primaryStableTextLength = update.IsFinal
+            ? update.PrimaryText.Length
+            : update.PrimaryStableTextLength ?? update.PrimaryText.Length;
+        var primaryPredictedStableTextLength = update.IsFinal
+            ? update.PrimaryText.Length
+            : update.PrimaryPredictedStableTextLength ?? primaryStableTextLength;
         var primaryPresentation = _primaryPaginator.Update(
             update.PrimaryText,
             primaryStableTextLength,
             primaryPredictedStableTextLength,
-            primaryMaximumVisibleTextLength,
+            GetTentativePreviewEnd(update.PrimaryText, primaryPredictedStableTextLength),
             presentedAt,
             text => FitsAvailableSpace(PrimaryText, text));
-        PresentText(PrimaryText, primaryPresentation, ref _primaryPresentation);
+        PresentText(_primaryTextPresenter, primaryPresentation, ref _primaryPresentation);
 
-        var secondaryStableTextLength = update.SecondaryStableTextLength
-            ?? update.SecondaryText.Length;
-        var secondaryPredictedStableTextLength = update.SecondaryPredictedStableTextLength
-            ?? secondaryStableTextLength;
+        var secondaryStableTextLength = update.IsFinal
+            ? update.SecondaryText.Length
+            : update.SecondaryStableTextLength ?? update.SecondaryText.Length;
+        var secondaryPredictedStableTextLength = update.IsFinal
+            ? update.SecondaryText.Length
+            : update.SecondaryPredictedStableTextLength ?? secondaryStableTextLength;
         var secondaryPresentation = _showSecondary
             ? _secondaryPaginator.Update(
                 update.SecondaryText,
@@ -274,14 +281,17 @@ public partial class OverlayWindow : Window
                 presentedAt,
                 text => FitsAvailableSpace(SecondaryText, text))
             : SubtitlePagePresentation.Empty;
-        PresentText(SecondaryText, secondaryPresentation, ref _secondaryPresentation);
+        PresentText(_secondaryTextPresenter, secondaryPresentation, ref _secondaryPresentation);
         SecondaryText.Visibility = _showSecondary
             && !string.IsNullOrWhiteSpace(secondaryPresentation.Text)
             ? Visibility.Visible
             : Visibility.Collapsed;
         UpdateContinuationBadge();
         SubtitlePanel.Opacity = 1.0;
-        SubtitlePanel.Visibility = Visibility.Visible;
+        SubtitlePanel.Visibility = !string.IsNullOrWhiteSpace(primaryPresentation.Text)
+            || (_showSecondary && !string.IsNullOrWhiteSpace(secondaryPresentation.Text))
+            ? Visibility.Visible
+            : Visibility.Collapsed;
 
         // 局部结果持续留在屏幕上；最终结果静置一段时间后自动清空。
         _clearTimer.Stop();
@@ -320,7 +330,7 @@ public partial class OverlayWindow : Window
                 text => FindLastVisualLineStart(PrimaryText, text),
                 out var primaryPresentation))
         {
-            PresentText(PrimaryText, primaryPresentation, ref _primaryPresentation);
+            PresentText(_primaryTextPresenter, primaryPresentation, ref _primaryPresentation);
             AnimatePageAdvance(PrimaryText);
         }
 
@@ -333,7 +343,7 @@ public partial class OverlayWindow : Window
                 findCarryoverStart: null,
                 out var secondaryPresentation))
         {
-            PresentText(SecondaryText, secondaryPresentation, ref _secondaryPresentation);
+            PresentText(_secondaryTextPresenter, secondaryPresentation, ref _secondaryPresentation);
             SecondaryText.Visibility = string.IsNullOrWhiteSpace(secondaryPresentation.Text)
                 ? Visibility.Collapsed
                 : Visibility.Visible;
@@ -513,49 +523,18 @@ public partial class OverlayWindow : Window
     }
 
     private static void PresentText(
-        TextBlock textBlock,
+        SubtitleInlinePresenter presenter,
         SubtitlePagePresentation presentation,
         ref SubtitlePagePresentation currentPresentation)
     {
-        var visualContentUnchanged = string.Equals(
-                presentation.Text,
-                currentPresentation.Text,
-                StringComparison.Ordinal)
-            && presentation.ContextTextLength == currentPresentation.ContextTextLength;
+        var visualContentUnchanged = presentation.Equals(currentPresentation);
         currentPresentation = presentation;
         if (visualContentUnchanged)
         {
             return;
         }
 
-        textBlock.Inlines.Clear();
-        if (presentation.Text.Length == 0)
-        {
-            return;
-        }
-
-        var contextTextLength = Math.Clamp(
-            presentation.ContextTextLength,
-            0,
-            presentation.Text.Length);
-        if (contextTextLength > 0)
-        {
-            textBlock.Inlines.Add(new Run(presentation.Text[..contextTextLength])
-            {
-                Foreground = CreateOpacityBrush(textBlock, ContextTextOpacity),
-                FontWeight = FontWeights.Normal
-            });
-            if (contextTextLength < presentation.Text.Length)
-            {
-                textBlock.Inlines.Add(new LineBreak());
-            }
-        }
-
-        if (contextTextLength < presentation.Text.Length)
-        {
-            textBlock.Inlines.Add(new Run(
-                presentation.Text[contextTextLength..]));
-        }
+        presenter.Present(presentation);
     }
 
     private static Brush CreateOpacityBrush(TextBlock textBlock, double opacity)
@@ -621,8 +600,8 @@ public partial class OverlayWindow : Window
         _segmentAdvanceTimer.Stop();
         _pendingPartialUpdate = null;
         _lastPartialUpdateAppliedAt = null;
-        PrimaryText.Text = string.Empty;
-        SecondaryText.Text = string.Empty;
+        _primaryTextPresenter.Clear();
+        _secondaryTextPresenter.Clear();
         _primaryPresentation = SubtitlePagePresentation.Empty;
         _secondaryPresentation = SubtitlePagePresentation.Empty;
         ResetPageAnimation(PrimaryText);
@@ -836,6 +815,79 @@ public partial class OverlayWindow : Window
         if (e.LeftButton == MouseButtonState.Pressed)
         {
             DragMove();
+        }
+    }
+
+    private sealed class SubtitleInlinePresenter
+    {
+        private readonly Run _contextRun;
+        private readonly Run _stableRun = new();
+        private readonly Run _tentativeRun = new()
+        {
+            Foreground = TentativeTextForeground
+        };
+
+        public SubtitleInlinePresenter(TextBlock textBlock)
+        {
+            _contextRun = new Run
+            {
+                Foreground = CreateOpacityBrush(textBlock, ContextTextOpacity),
+                FontWeight = FontWeights.Normal
+            };
+            textBlock.Inlines.Add(_contextRun);
+            textBlock.Inlines.Add(_stableRun);
+            textBlock.Inlines.Add(_tentativeRun);
+        }
+
+        public void Present(SubtitlePagePresentation presentation)
+        {
+            if (presentation.Text.Length == 0)
+            {
+                Clear();
+                return;
+            }
+
+            var contextTextLength = Math.Clamp(
+                presentation.ContextTextLength,
+                0,
+                presentation.Text.Length);
+            var predictedStableTextLength = Math.Clamp(
+                presentation.PredictedStableTextLength,
+                contextTextLength,
+                presentation.Text.Length);
+            var contextText = presentation.Text[..contextTextLength];
+            if (contextTextLength > 0 && contextTextLength < presentation.Text.Length)
+            {
+                contextText += Environment.NewLine;
+            }
+
+            SetText(_contextRun, contextText);
+            SetText(
+                _stableRun,
+                presentation.Text[contextTextLength..predictedStableTextLength]);
+            SetText(_tentativeRun, presentation.Text[predictedStableTextLength..]);
+        }
+
+        public void ShowStableText(string text)
+        {
+            SetText(_contextRun, string.Empty);
+            SetText(_stableRun, text);
+            SetText(_tentativeRun, string.Empty);
+        }
+
+        public void Clear()
+        {
+            SetText(_contextRun, string.Empty);
+            SetText(_stableRun, string.Empty);
+            SetText(_tentativeRun, string.Empty);
+        }
+
+        private static void SetText(Run run, string text)
+        {
+            if (!string.Equals(run.Text, text, StringComparison.Ordinal))
+            {
+                run.Text = text;
+            }
         }
     }
 

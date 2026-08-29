@@ -7,7 +7,7 @@ namespace LingoCaption.Translation;
 internal sealed class SubtitleHypothesisStabilizer
 {
     private static readonly TimeSpan MinimumAgreementDuration =
-        TimeSpan.FromMilliseconds(350);
+        TimeSpan.FromMilliseconds(180);
 
     private readonly List<HypothesisObservation> _history = [];
 
