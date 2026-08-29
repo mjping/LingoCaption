@@ -2,13 +2,25 @@ using LingoCaption.Models;
 
 namespace LingoCaption.Translation;
 
+/// <summary>
+/// 定义流式语音翻译提供商。调用方推送 PCM，提供商异步发布原文和译文。
+/// </summary>
 public interface ISpeechTranslationService : IAsyncDisposable
 {
+    /// <summary>在提供商回调线程上发布局部或最终字幕。</summary>
     event EventHandler<SubtitleUpdate>? SubtitleUpdated;
+
+    /// <summary>发布连接、会话或错误状态。</summary>
     event EventHandler<string>? StatusChanged;
 
     bool IsRunning { get; }
+
+    /// <summary>建立并初始化指定语言方向的实时翻译会话。</summary>
     Task StartAsync(TranslationSessionOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>非阻塞地提交一帧 16 kHz、16-bit、单声道 PCM 音频。</summary>
     void PushAudio(byte[] pcm16Audio);
+
+    /// <summary>结束当前会话并释放相关网络资源。</summary>
     Task StopAsync();
 }

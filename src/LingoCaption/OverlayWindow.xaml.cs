@@ -6,8 +6,10 @@ using LingoCaption.Models;
 
 namespace LingoCaption;
 
+/// <summary>显示流式双语字幕的透明置顶窗口。</summary>
 public partial class OverlayWindow : Window
 {
+    // 扩展窗口样式使字幕不抢焦点、不出现在任务切换列表中，并允许鼠标穿透。
     private const int GwlExStyle = -20;
     private const int WsExTransparent = 0x00000020;
     private const int WsExToolWindow = 0x00000080;
@@ -37,6 +39,7 @@ public partial class OverlayWindow : Window
 
     public void UpdateSubtitle(SubtitleUpdate update)
     {
+        // 保留线程保护，使窗口也能安全接收绕过 MainWindow 的未来提供商回调。
         if (!Dispatcher.CheckAccess())
         {
             Dispatcher.Invoke(() => UpdateSubtitle(update));
@@ -47,6 +50,7 @@ public partial class OverlayWindow : Window
         TargetText.Text = update.TranslatedText;
         SubtitlePanel.Opacity = update.IsFinal ? 1.0 : 0.86;
 
+        // 局部结果持续留在屏幕上；最终结果静置一段时间后自动清空。
         _clearTimer.Stop();
         if (update.IsFinal)
         {
@@ -65,10 +69,12 @@ public partial class OverlayWindow : Window
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
+        // 使用工作区而非完整屏幕尺寸，避免字幕覆盖任务栏。
         var workArea = SystemParameters.WorkArea;
         Left = workArea.Left + (workArea.Width - ActualWidth) / 2;
         Top = workArea.Bottom - ActualHeight - 48;
 
+        // WPF 没有公开鼠标穿透和禁止激活的完整组合，因此在句柄创建后设置 Win32 样式。
         var handle = new WindowInteropHelper(this).Handle;
         var currentStyle = GetWindowLongPtr(handle, GwlExStyle).ToInt64();
         SetWindowLongPtr(

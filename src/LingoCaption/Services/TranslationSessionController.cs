@@ -4,6 +4,9 @@ using LingoCaption.Translation;
 
 namespace LingoCaption.Services;
 
+/// <summary>
+/// 协调音频捕获与语音翻译的生命周期，并将两个后端的事件统一转发给 UI。
+/// </summary>
 public sealed class TranslationSessionController : IAsyncDisposable
 {
     private readonly IAudioCaptureService _capture;
@@ -35,6 +38,7 @@ public sealed class TranslationSessionController : IAsyncDisposable
             return;
         }
 
+        // 先建立翻译连接，再启动捕获，避免会话尚未就绪时丢失开头音频。
         StatusChanged?.Invoke(this, "正在连接翻译服务…");
         await _translation.StartAsync(options, cancellationToken);
 
@@ -46,6 +50,7 @@ public sealed class TranslationSessionController : IAsyncDisposable
         }
         catch
         {
+            // 捕获启动失败时回滚已经建立的远端会话，保持生命周期对称。
             await _translation.StopAsync();
             throw;
         }
@@ -54,6 +59,7 @@ public sealed class TranslationSessionController : IAsyncDisposable
     public async Task StopAsync()
     {
         IsRunning = false;
+        // 先阻止新音频进入，再让翻译服务发送结束事件并释放连接。
         await _capture.StopAsync();
         await _translation.StopAsync();
         StatusChanged?.Invoke(this, "已停止");
@@ -76,6 +82,7 @@ public sealed class TranslationSessionController : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // 先解除事件，确保关闭期间的尾部回调不会再传递给已销毁的 UI。
         _capture.AudioAvailable -= OnAudioAvailable;
         _capture.StatusChanged -= ForwardStatus;
         _translation.StatusChanged -= ForwardStatus;

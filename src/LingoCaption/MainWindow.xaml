@@ -28,10 +28,10 @@
                 <StackPanel>
                     <TextBlock Text="LingoCaption" FontSize="30" FontWeight="SemiBold" />
                     <TextBlock Text="监听电脑正在播放的声音，并把译文显示在视频上方"
-                               Foreground="#9CA7BA" Margin="0,6,0,0" />
+                               Foreground="{StaticResource TextSecondaryBrush}" Margin="0,6,0,0" />
                 </StackPanel>
-                <Border Grid.Column="1" Background="#222A38" CornerRadius="16" Padding="14,7" VerticalAlignment="Center">
-                    <TextBlock x:Name="StatusText" Text="未启动" Foreground="#B8C3D6" />
+                <Border Grid.Column="1" Background="#E7ECF7" CornerRadius="16" Padding="14,7" VerticalAlignment="Center">
+                    <TextBlock x:Name="StatusText" Text="未启动" Foreground="#45546B" />
                 </Border>
             </Grid>
 
@@ -44,9 +44,9 @@
                     </Grid.RowDefinitions>
                     <TextBlock Text="阿里云百炼" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
                     <StackPanel Grid.Row="1">
-                        <TextBlock Text="千问 3.5 实时同传 · 华北 2（北京）" Foreground="#B8C3D6" />
+                        <TextBlock Text="千问 3.5 实时同传 · 华北 2（北京）" Foreground="{StaticResource TextSecondaryBrush}" />
                         <TextBlock Text="服务凭据由开发者在项目配置中提供，普通用户无需填写。"
-                                   FontSize="12" Foreground="#778398" Margin="0,6,0,0" />
+                                   FontSize="12" Foreground="{StaticResource TextMutedBrush}" Margin="0,6,0,0" />
                     </StackPanel>
                 </Grid>
             </Border>
@@ -66,11 +66,11 @@
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Text="视频语言" Foreground="#B8C3D6" Margin="0,0,0,7" />
+                            <TextBlock Text="视频语言" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,7" />
                             <ComboBox x:Name="SourceLanguageBox" DisplayMemberPath="DisplayName" SelectedValuePath="Code" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <TextBlock Text="字幕语言" Foreground="#B8C3D6" Margin="0,0,0,7" />
+                            <TextBlock Text="字幕语言" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,7" />
                             <ComboBox x:Name="TargetLanguageBox" DisplayMemberPath="DisplayName" SelectedValuePath="Code" />
                         </StackPanel>
                     </Grid>
@@ -86,7 +86,7 @@
                     </Grid.ColumnDefinitions>
                     <StackPanel>
                         <CheckBox x:Name="ShowSourceCheckBox" Content="同时显示识别原文" Margin="0,0,0,16" />
-                        <TextBlock Text="字幕字号" Foreground="#B8C3D6" Margin="0,0,0,7" />
+                        <TextBlock Text="字幕字号" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,7" />
                         <Slider x:Name="FontSizeSlider" Minimum="22" Maximum="58" TickFrequency="2"
                                 IsSnapToTickEnabled="True" ValueChanged="FontSizeSlider_ValueChanged" />
                     </StackPanel>
@@ -103,7 +103,7 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Text="服务凭据由应用配置提供，普通用户无需填写。"
-                           Foreground="#778398" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,18,0" />
+                           Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,18,0" />
                 <Button x:Name="StopButton" Grid.Column="1" Content="停止" Style="{StaticResource SecondaryButton}"
                         IsEnabled="False" Click="StopButton_Click" />
                 <Button x:Name="StartButton" Grid.Column="3" Content="开始监听" Style="{StaticResource PrimaryButton}"

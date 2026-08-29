@@ -4,6 +4,9 @@ using LingoCaption.Models;
 
 namespace LingoCaption.Services;
 
+/// <summary>
+/// 读取随应用发布的默认配置，并用未提交的本地配置覆盖云端连接参数。
+/// </summary>
 public sealed class ApplicationConfigurationService
 {
     private const string BaseFileName = "appsettings.json";
@@ -25,6 +28,7 @@ public sealed class ApplicationConfigurationService
     public AliyunBailianOptions LoadAliyunBailianOptions()
     {
         var values = new MutableAliyunBailianOptions();
+        // 基础文件提供非敏感默认值，本地文件后加载并覆盖其中的同名字段。
         ApplyConfiguration(Path.Combine(_baseDirectory, BaseFileName), values, required: true);
         ApplyConfiguration(Path.Combine(_baseDirectory, LocalFileName), values, required: false);
 
