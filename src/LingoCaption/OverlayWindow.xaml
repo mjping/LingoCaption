@@ -18,9 +18,11 @@
                 VerticalAlignment="Bottom"
                 Padding="26,18"
                 CornerRadius="16"
+                Cursor="SizeAll"
                 Background="#D910131A"
                 BorderBrush="#663E4A60"
-                BorderThickness="1">
+                BorderThickness="1"
+                MouseLeftButtonDown="SubtitlePanel_MouseLeftButtonDown">
             <StackPanel>
                 <TextBlock x:Name="PrimaryText"
                            TextAlignment="Center"
