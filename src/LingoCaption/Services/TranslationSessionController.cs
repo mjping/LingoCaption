@@ -5,7 +5,7 @@ using LingoCaption.Translation;
 namespace LingoCaption.Services;
 
 /// <summary>
-/// 协调音频捕获与语音翻译的生命周期，并将两个后端的事件统一转发给 UI。
+/// 协调音频捕获与实时字幕的生命周期，并将两个后端的事件统一转发给 UI。
 /// </summary>
 public sealed class TranslationSessionController : IAsyncDisposable
 {
@@ -38,15 +38,15 @@ public sealed class TranslationSessionController : IAsyncDisposable
             return;
         }
 
-        // 先建立翻译连接，再启动捕获，避免会话尚未就绪时丢失开头音频。
-        StatusChanged?.Invoke(this, "正在连接翻译服务…");
+        // 先建立云端连接，再启动捕获，避免会话尚未就绪时丢失开头音频。
+        StatusChanged?.Invoke(this, "正在连接字幕服务…");
         await _translation.StartAsync(options, cancellationToken);
 
         try
         {
             await _capture.StartAsync(cancellationToken);
             IsRunning = true;
-            StatusChanged?.Invoke(this, "正在监听并翻译");
+            StatusChanged?.Invoke(this, "正在监听系统声音");
         }
         catch
         {
@@ -59,7 +59,7 @@ public sealed class TranslationSessionController : IAsyncDisposable
     public async Task StopAsync()
     {
         IsRunning = false;
-        // 先阻止新音频进入，再让翻译服务发送结束事件并释放连接。
+        // 先阻止新音频进入，再让字幕服务发送结束事件并释放连接。
         await _capture.StopAsync();
         await _translation.StopAsync();
         StatusChanged?.Invoke(this, "已停止");

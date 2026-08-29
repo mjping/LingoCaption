@@ -8,7 +8,7 @@ public sealed class AliyunBailianOptions
     public string Region { get; init; } = "cn-beijing";
     public string Model { get; init; } = "qwen3.5-livetranslate-flash-realtime";
 
-    public void Validate()
+    public void Validate(string? sessionModel = null)
     {
         if (string.IsNullOrWhiteSpace(ApiKey))
         {
@@ -27,15 +27,17 @@ public sealed class AliyunBailianOptions
             throw new InvalidOperationException("阿里云百炼地域仅支持 cn-beijing 或 ap-southeast-1。");
         }
 
-        if (string.IsNullOrWhiteSpace(Model))
+        if (string.IsNullOrWhiteSpace(sessionModel ?? Model))
         {
-            throw new InvalidOperationException("项目配置缺少阿里云百炼模型名称。");
+            throw new InvalidOperationException("实时会话模型名称无效。");
         }
     }
 
-    public Uri CreateRealtimeEndpoint()
+    public Uri CreateRealtimeEndpoint(string? sessionModel = null)
     {
-        Validate();
+        Validate(sessionModel);
+
+        var model = sessionModel ?? Model;
 
         // 业务空间与地域共同组成专属 WebSocket 主机名，模型通过查询参数选择。
         var host = $"{WorkspaceId.Trim()}.{Region}.maas.aliyuncs.com";
@@ -49,7 +51,7 @@ public sealed class AliyunBailianOptions
             Scheme = "wss",
             Host = host,
             Path = "/api-ws/v1/realtime",
-            Query = $"model={Uri.EscapeDataString(Model.Trim())}"
+            Query = $"model={Uri.EscapeDataString(model.Trim())}"
         }.Uri;
     }
 }

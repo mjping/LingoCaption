@@ -8,12 +8,13 @@ using LingoCaption.Models;
 namespace LingoCaption.Translation;
 
 /// <summary>
-/// 使用阿里云百炼实时 WebSocket 协议，将 PCM 音频转换为流式原文和译文。
+/// 使用阿里云百炼实时 WebSocket 协议，将 PCM 音频转换为翻译或识别字幕。
 /// </summary>
 public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 {
     // 有界队列限制网络变慢时的内存占用；写满后优先保持实时性而不是积压旧音频。
     private const int AudioQueueCapacity = 128;
+    private const string AsrRealtimeModel = "qwen3-asr-flash-realtime";
     private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(8);
 
@@ -35,10 +36,12 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
     private bool _isRunning;
     private int _audioBacklogReported;
 
-    // 服务端分开发送识别与翻译事件，此处保存同一语音片段的最新双语快照。
-    private string _sourceText = string.Empty;
-    private string _translatedText = string.Empty;
-    private bool _translationIsFinal;
+    // 两种协议共用接收循环，并在此归一为主字幕与可选辅助字幕。
+    private TranslationSessionOptions.SessionMode _sessionMode;
+    private bool _requestSourceText;
+    private string _primaryText = string.Empty;
+    private string _secondaryText = string.Empty;
+    private bool _primaryIsFinal;
 
     public AliyunBailianTranslationService(AliyunBailianOptions providerOptions)
     {
@@ -68,8 +71,11 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         try
         {
             await StopCoreAsync();
-            _providerOptions.Validate();
             ValidateSessionOptions(options);
+            var sessionModel = options.Mode == TranslationSessionOptions.SessionMode.Caption
+                ? AsrRealtimeModel
+                : _providerOptions.Model;
+            _providerOptions.Validate(sessionModel);
 
             var socket = new ClientWebSocket();
             socket.Options.SetRequestHeader(
@@ -96,9 +102,12 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 _audioChannel = audioChannel;
                 _sessionCancellation = sessionCancellation;
                 _sessionFinished = sessionFinished;
-                _sourceText = string.Empty;
-                _translatedText = string.Empty;
-                _translationIsFinal = false;
+                _sessionMode = options.Mode;
+                _requestSourceText = options.Mode == TranslationSessionOptions.SessionMode.Translation
+                    && options.RequestSourceText;
+                _primaryText = string.Empty;
+                _secondaryText = string.Empty;
+                _primaryIsFinal = false;
                 _audioBacklogReported = 0;
             }
 
@@ -112,7 +121,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             try
             {
                 await socket.ConnectAsync(
-                    _providerOptions.CreateRealtimeEndpoint(),
+                    _providerOptions.CreateRealtimeEndpoint(sessionModel),
                     startCancellation.Token);
 
                 // 必须先启动收包循环，才能等待服务端对 session.update 的确认。
@@ -143,7 +152,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     _isRunning = true;
                 }
 
-                StatusChanged?.Invoke(this, "阿里云百炼翻译会话已连接");
+                StatusChanged?.Invoke(this, "阿里云百炼实时字幕会话已连接");
             }
             catch (OperationCanceledException ex)
                 when (connectionTimeout.IsCancellationRequested
@@ -158,7 +167,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             {
                 await StopCoreAsync();
                 throw new InvalidOperationException(
-                    "无法连接阿里云百炼实时翻译服务，请检查项目配置和网络连接。",
+                    "无法连接阿里云百炼实时字幕服务，请检查项目配置和网络连接。",
                     ex);
             }
             catch
@@ -195,7 +204,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         if (channel is not null && !channel.Writer.TryWrite(pcm16Audio)
             && Interlocked.Exchange(ref _audioBacklogReported, 1) == 0)
         {
-            StatusChanged?.Invoke(this, "翻译网络发送较慢，已丢弃部分音频以保持实时性");
+            StatusChanged?.Invoke(this, "字幕网络发送较慢，已丢弃部分音频以保持实时性");
         }
     }
 
@@ -316,9 +325,10 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     _sendTask = null;
                     _receiveTask = null;
                     _sessionFinished = null;
-                    _sourceText = string.Empty;
-                    _translatedText = string.Empty;
-                    _translationIsFinal = false;
+                    _requestSourceText = false;
+                    _primaryText = string.Empty;
+                    _secondaryText = string.Empty;
+                    _primaryIsFinal = false;
                 }
             }
         }
@@ -326,23 +336,34 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
     private static void ValidateSessionOptions(TranslationSessionOptions options)
     {
-        if (string.IsNullOrWhiteSpace(options.SourceLanguage))
+        if (!Enum.IsDefined(options.Mode))
         {
-            throw new ArgumentException("请选择视频语言。", nameof(options));
+            throw new ArgumentException("实时字幕模式无效。", nameof(options));
         }
 
-        if (string.IsNullOrWhiteSpace(options.TargetLanguage))
+        if (string.IsNullOrWhiteSpace(options.SourceLanguage))
         {
-            throw new ArgumentException("请选择字幕语言。", nameof(options));
+            throw new ArgumentException("请选择音频语言。", nameof(options));
+        }
+
+        if (options.Mode == TranslationSessionOptions.SessionMode.Translation
+            && string.IsNullOrWhiteSpace(options.TargetLanguage))
+        {
+            throw new ArgumentException("请选择目标语言。", nameof(options));
         }
     }
 
     private static object CreateSessionUpdate(TranslationSessionOptions options)
     {
-        var inputAudioTranscription = new Dictionary<string, string>
+        var inputAudioTranscription = new Dictionary<string, object?>();
+        if (options.Mode == TranslationSessionOptions.SessionMode.Translation)
         {
-            ["model"] = "qwen3-asr-flash-realtime"
-        };
+            // LiveTranslate 默认开启 ASR；显式 null 才能在协议层停止原文输出。
+            inputAudioTranscription["model"] = options.RequestSourceText
+                ? AsrRealtimeModel
+                : null;
+        }
+
         if (!string.Equals(
                 options.SourceLanguage,
                 TranslationSessionOptions.AutoDetectSourceLanguageCode,
@@ -351,7 +372,31 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             inputAudioTranscription["language"] = options.SourceLanguage;
         }
 
+        var turnDetection = new
+        {
+            type = "server_vad",
+            threshold = 0.2,
+            silence_duration_ms = 500
+        };
+
         // 捕获格式、ASR 输入格式和采样率必须同步修改，否则会导致识别速度或音高异常。
+        if (options.Mode == TranslationSessionOptions.SessionMode.Caption)
+        {
+            // Qwen ASR-only 通过端点查询参数选模型，会话中不发送 translation 配置。
+            return new
+            {
+                event_id = CreateEventId(),
+                type = "session.update",
+                session = new
+                {
+                    sample_rate = 16_000,
+                    input_audio_format = "pcm",
+                    input_audio_transcription = inputAudioTranscription,
+                    turn_detection = turnDetection
+                }
+            };
+        }
+
         return new
         {
             event_id = CreateEventId(),
@@ -362,12 +407,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 sample_rate = 16_000,
                 input_audio_format = "pcm",
                 input_audio_transcription = inputAudioTranscription,
-                turn_detection = new
-                {
-                    type = "server_vad",
-                    threshold = 0.2,
-                    silence_duration_ms = 500
-                },
+                turn_detection = turnDetection,
                 translation = new
                 {
                     language = options.TargetLanguage
@@ -480,33 +520,63 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 break;
 
             case "input_audio_buffer.speech_started":
-                // 服务端 VAD 检测到新语音段时清除上一段的双语聚合状态。
-                _sourceText = string.Empty;
-                _translatedText = string.Empty;
-                _translationIsFinal = false;
+                // 服务端 VAD 检测到新语音段时清除上一段的字幕聚合状态。
+                _primaryText = string.Empty;
+                _secondaryText = string.Empty;
+                _primaryIsFinal = false;
                 break;
 
             case "conversation.item.input_audio_transcription.text":
                 // text 是当前稳定内容，stash 是仍可能被后续事件修订的尾部内容。
-                _sourceText = ReadString(root, "text") + ReadString(root, "stash");
-                PublishSubtitle(_translationIsFinal);
+                var partialTranscription = ReadString(root, "text") + ReadString(root, "stash");
+                if (_sessionMode == TranslationSessionOptions.SessionMode.Caption)
+                {
+                    _primaryText = partialTranscription;
+                    _primaryIsFinal = false;
+                    PublishSubtitle(isFinal: false);
+                }
+                else if (_requestSourceText)
+                {
+                    _secondaryText = partialTranscription;
+                    PublishSubtitle(_primaryIsFinal);
+                }
                 break;
 
             case "conversation.item.input_audio_transcription.completed":
-                _sourceText = ReadString(root, "transcript");
-                PublishSubtitle(_translationIsFinal);
+                var completedTranscription = ReadString(root, "transcript");
+                if (_sessionMode == TranslationSessionOptions.SessionMode.Caption)
+                {
+                    _primaryText = completedTranscription;
+                    _primaryIsFinal = true;
+                    PublishSubtitle(isFinal: true);
+                }
+                else if (_requestSourceText)
+                {
+                    _secondaryText = completedTranscription;
+                    PublishSubtitle(_primaryIsFinal);
+                }
                 break;
 
             case "response.text.text":
+                if (_sessionMode != TranslationSessionOptions.SessionMode.Translation)
+                {
+                    break;
+                }
+
                 // 局部译文立即发布以降低视觉延迟，最终事件会再次覆盖完整文本。
-                _translatedText = ReadString(root, "text") + ReadString(root, "stash");
-                _translationIsFinal = false;
+                _primaryText = ReadString(root, "text") + ReadString(root, "stash");
+                _primaryIsFinal = false;
                 PublishSubtitle(isFinal: false);
                 break;
 
             case "response.text.done":
-                _translatedText = ReadString(root, "text");
-                _translationIsFinal = true;
+                if (_sessionMode != TranslationSessionOptions.SessionMode.Translation)
+                {
+                    break;
+                }
+
+                _primaryText = ReadString(root, "text");
+                _primaryIsFinal = true;
                 PublishSubtitle(isFinal: true);
                 break;
 
@@ -518,6 +588,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 var message = root.TryGetProperty("error", out var error)
                     ? ReadString(error, "message")
                     : string.Empty;
+                message = SanitizeProviderMessage(message);
                 var exception = new InvalidOperationException(
                     string.IsNullOrWhiteSpace(message)
                         ? "阿里云百炼返回未知错误。"
@@ -530,9 +601,9 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
     private void PublishSubtitle(bool isFinal)
     {
-        // 原文和译文事件到达顺序不固定，因此每次发布当前可用的完整快照。
-        if (string.IsNullOrWhiteSpace(_sourceText)
-            && string.IsNullOrWhiteSpace(_translatedText))
+        // 两类事件到达顺序不固定，因此每次发布当前可用的完整快照。
+        if (string.IsNullOrWhiteSpace(_primaryText)
+            && string.IsNullOrWhiteSpace(_secondaryText))
         {
             return;
         }
@@ -540,10 +611,23 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         SubtitleUpdated?.Invoke(
             this,
             new SubtitleUpdate(
-                _sourceText.Trim(),
-                _translatedText.Trim(),
+                _primaryText.Trim(),
+                _secondaryText.Trim(),
                 isFinal,
                 DateTimeOffset.Now));
+    }
+
+    private string SanitizeProviderMessage(string message)
+    {
+        foreach (var value in new[] { _providerOptions.ApiKey, _providerOptions.WorkspaceId })
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                message = message.Replace(value.Trim(), "***", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return message;
     }
 
     private static string ReadString(JsonElement element, string propertyName)

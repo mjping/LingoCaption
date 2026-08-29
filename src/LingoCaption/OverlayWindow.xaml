@@ -22,13 +22,7 @@
                 BorderBrush="#663E4A60"
                 BorderThickness="1">
             <StackPanel>
-                <TextBlock x:Name="SourceText"
-                           TextAlignment="Center"
-                           TextWrapping="Wrap"
-                           FontSize="20"
-                           Foreground="#C4CAD7"
-                           Margin="0,0,0,8" />
-                <TextBlock x:Name="TargetText"
+                <TextBlock x:Name="PrimaryText"
                            TextAlignment="Center"
                            TextWrapping="Wrap"
                            FontSize="34"
@@ -38,6 +32,13 @@
                         <DropShadowEffect BlurRadius="6" ShadowDepth="1" Opacity="0.9" />
                     </TextBlock.Effect>
                 </TextBlock>
+                <TextBlock x:Name="SecondaryText"
+                           TextAlignment="Center"
+                           TextWrapping="Wrap"
+                           FontSize="20"
+                           Foreground="#C4CAD7"
+                           Margin="0,8,0,0"
+                           Visibility="Collapsed" />
             </StackPanel>
         </Border>
     </Grid>

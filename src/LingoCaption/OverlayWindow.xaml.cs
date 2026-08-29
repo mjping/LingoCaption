@@ -6,7 +6,7 @@ using LingoCaption.Models;
 
 namespace LingoCaption;
 
-/// <summary>显示流式双语字幕的透明置顶窗口。</summary>
+/// <summary>显示流式主字幕和可选辅助字幕的透明置顶窗口。</summary>
 public partial class OverlayWindow : Window
 {
     // 扩展窗口样式使字幕不抢焦点、不出现在任务切换列表中，并允许鼠标穿透。
@@ -16,7 +16,9 @@ public partial class OverlayWindow : Window
     private const int WsExNoActivate = 0x08000000;
 
     private readonly DispatcherTimer _clearTimer;
-    private bool _showSource = true;
+    private TranslationSessionOptions.SessionMode _mode =
+        TranslationSessionOptions.SessionMode.Translation;
+    private bool _showSecondary;
 
     public OverlayWindow()
     {
@@ -25,16 +27,24 @@ public partial class OverlayWindow : Window
         _clearTimer.Tick += (_, _) =>
         {
             _clearTimer.Stop();
-            SourceText.Text = string.Empty;
-            TargetText.Text = string.Empty;
+            PrimaryText.Text = string.Empty;
+            SecondaryText.Text = string.Empty;
+            SecondaryText.Visibility = Visibility.Collapsed;
         };
     }
 
-    public void Configure(bool showSource, double fontSize)
+    public void Configure(
+        TranslationSessionOptions.SessionMode mode,
+        bool showSource,
+        double fontSize)
     {
-        _showSource = showSource;
-        SourceText.Visibility = showSource ? Visibility.Visible : Visibility.Collapsed;
-        TargetText.FontSize = Math.Clamp(fontSize, 22, 58);
+        _mode = mode;
+        _showSecondary = mode == TranslationSessionOptions.SessionMode.Translation && showSource;
+        PrimaryText.FontSize = Math.Clamp(fontSize, 22, 58);
+        SecondaryText.FontSize = Math.Clamp(fontSize * 0.58, 16, 28);
+        SecondaryText.Visibility = _showSecondary && !string.IsNullOrWhiteSpace(SecondaryText.Text)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     public void UpdateSubtitle(SubtitleUpdate update)
@@ -46,8 +56,11 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        SourceText.Text = _showSource ? update.SourceText : string.Empty;
-        TargetText.Text = update.TranslatedText;
+        PrimaryText.Text = update.PrimaryText;
+        SecondaryText.Text = _showSecondary ? update.SecondaryText : string.Empty;
+        SecondaryText.Visibility = _showSecondary && !string.IsNullOrWhiteSpace(SecondaryText.Text)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
         SubtitlePanel.Opacity = update.IsFinal ? 1.0 : 0.86;
 
         // 局部结果持续留在屏幕上；最终结果静置一段时间后自动清空。
@@ -60,11 +73,18 @@ public partial class OverlayWindow : Window
 
     public void ShowPreview()
     {
-        UpdateSubtitle(new SubtitleUpdate(
-            "The subtitle overlay is ready.",
-            "实时字幕窗口已准备就绪。",
-            true,
-            DateTimeOffset.Now));
+        var isTranslation = _mode == TranslationSessionOptions.SessionMode.Translation;
+        UpdateSubtitle(isTranslation
+            ? new SubtitleUpdate(
+                "实时翻译窗口已准备就绪。",
+                _showSecondary ? "The translation overlay is ready." : string.Empty,
+                true,
+                DateTimeOffset.Now)
+            : new SubtitleUpdate(
+                "实时字幕窗口已准备就绪。",
+                string.Empty,
+                true,
+                DateTimeOffset.Now));
     }
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
