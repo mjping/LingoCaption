@@ -1,8 +1,10 @@
 namespace LingoCaption.Models;
 
-/// <summary>一次主字幕与可选辅助字幕的局部或最终快照。</summary>
+/// <summary>某个语音段的主字幕与可选辅助字幕局部或最终快照。</summary>
 public sealed record SubtitleUpdate(
     string PrimaryText,
     string SecondaryText,
     bool IsFinal,
-    DateTimeOffset ReceivedAt);
+    DateTimeOffset ReceivedAt,
+    string SegmentId,
+    long SegmentSequence);

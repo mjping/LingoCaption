@@ -1,9 +1,13 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using LingoCaption.Models;
+using LingoCaption.Services;
 
 namespace LingoCaption;
 
@@ -18,25 +22,30 @@ public partial class OverlayWindow : Window
     private const double PrimaryWithSecondaryMaxHeight = 84;
     private const double SecondaryMaxHeight = 48;
     private const double SubtitleTextAreaWidth = 900;
-    private const int OverflowBoundaryLookahead = 24;
-    private const int OverflowChunkSize = 16;
-    private const int MinimumVisibleTailLength = 12;
+    private const int PrimaryMaximumLines = 2;
+    private const int SecondaryMaximumLines = 1;
+    private const double SubtitleLineHeightRatio = 1.2;
     private static readonly TimeSpan PartialUpdateInterval = TimeSpan.FromMilliseconds(250);
 
     private readonly DispatcherTimer _clearTimer;
     private readonly DispatcherTimer _partialUpdateTimer;
+    private readonly SubtitleTextPaginator _primaryPaginator = new();
+    private readonly SubtitleTextPaginator _secondaryPaginator = new();
     private TranslationSessionOptions.SessionMode _mode =
         TranslationSessionOptions.SessionMode.Translation;
     private bool _showSecondary;
     private SubtitleUpdate? _pendingPartialUpdate;
+    private string _latestSegmentId = string.Empty;
+    private long _latestSegmentSequence = -1;
+    private bool _latestSegmentIsFinal;
 
     public OverlayWindow()
     {
         InitializeComponent();
-        _clearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
+        _clearTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         _clearTimer.Tick += (_, _) =>
         {
-            ClearSubtitleCore();
+            ClearSubtitleCore(resetSegmentState: false);
         };
         _partialUpdateTimer = new DispatcherTimer { Interval = PartialUpdateInterval };
         _partialUpdateTimer.Tick += (_, _) =>
@@ -60,10 +69,18 @@ public partial class OverlayWindow : Window
         _showSecondary = mode == TranslationSessionOptions.SessionMode.Translation && showSource;
         PrimaryText.FontSize = Math.Clamp(fontSize, 22, 58);
         SecondaryText.FontSize = Math.Clamp(fontSize * 0.58, 16, 28);
+        PrimaryText.LineHeight = Math.Ceiling(PrimaryText.FontSize * SubtitleLineHeightRatio);
+        SecondaryText.LineHeight = Math.Ceiling(SecondaryText.FontSize * SubtitleLineHeightRatio);
         PrimaryText.MaxHeight = _showSecondary
-            ? PrimaryWithSecondaryMaxHeight
-            : PrimaryOnlyMaxHeight;
-        SecondaryText.MaxHeight = SecondaryMaxHeight;
+            ? Math.Min(
+                PrimaryWithSecondaryMaxHeight,
+                PrimaryText.LineHeight * PrimaryMaximumLines)
+            : Math.Min(
+                PrimaryOnlyMaxHeight,
+                PrimaryText.LineHeight * PrimaryMaximumLines);
+        SecondaryText.MaxHeight = Math.Min(
+            SecondaryMaxHeight,
+            SecondaryText.LineHeight * SecondaryMaximumLines);
         SecondaryText.Visibility = _showSecondary && !string.IsNullOrWhiteSpace(SecondaryText.Text)
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -75,6 +92,11 @@ public partial class OverlayWindow : Window
         if (!Dispatcher.CheckAccess())
         {
             Dispatcher.BeginInvoke(() => UpdateSubtitle(update));
+            return;
+        }
+
+        if (!PrepareSegment(update))
+        {
             return;
         }
 
@@ -102,7 +124,7 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        ClearSubtitleCore();
+        ClearSubtitleCore(resetSegmentState: true);
     }
 
     public void ShowSession()
@@ -113,7 +135,7 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        ClearSubtitleCore();
+        ClearSubtitleCore(resetSegmentState: true);
         PrimaryText.Text = "正在监听系统声音…";
         SubtitlePanel.Opacity = 0.86;
         SubtitlePanel.Visibility = Visibility.Visible;
@@ -128,7 +150,7 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        ClearSubtitleCore();
+        ClearSubtitleCore(resetSegmentState: true);
         Hide();
     }
 
@@ -137,17 +159,19 @@ public partial class OverlayWindow : Window
         if (string.IsNullOrWhiteSpace(update.PrimaryText)
             && string.IsNullOrWhiteSpace(update.SecondaryText))
         {
-            ClearSubtitleCore();
+            ClearSubtitleCore(resetSegmentState: false);
             return;
         }
 
-        PrimaryText.Text = CreateDisplayText(
+        PrimaryText.Text = _primaryPaginator.Update(
             update.PrimaryText,
-            CalculateMaximumTextLength(PrimaryText.FontSize, PrimaryText.MaxHeight));
+            update.ReceivedAt,
+            text => FitsAvailableSpace(PrimaryText, text));
         SecondaryText.Text = _showSecondary
-            ? CreateDisplayText(
+            ? _secondaryPaginator.Update(
                 update.SecondaryText,
-                CalculateMaximumTextLength(SecondaryText.FontSize, SecondaryText.MaxHeight))
+                update.ReceivedAt,
+                text => FitsAvailableSpace(SecondaryText, text))
             : string.Empty;
         SecondaryText.Visibility = _showSecondary && !string.IsNullOrWhiteSpace(SecondaryText.Text)
             ? Visibility.Visible
@@ -159,11 +183,42 @@ public partial class OverlayWindow : Window
         _clearTimer.Stop();
         if (update.IsFinal)
         {
+            _latestSegmentIsFinal = true;
             _clearTimer.Start();
         }
     }
 
-    private void ClearSubtitleCore()
+    private bool PrepareSegment(SubtitleUpdate update)
+    {
+        if (update.SegmentSequence < _latestSegmentSequence)
+        {
+            return false;
+        }
+
+        var isNewSegment = update.SegmentSequence > _latestSegmentSequence
+            || !string.Equals(update.SegmentId, _latestSegmentId, StringComparison.Ordinal);
+        if (!isNewSegment && _latestSegmentIsFinal && !update.IsFinal)
+        {
+            return false;
+        }
+
+        if (!isNewSegment)
+        {
+            return true;
+        }
+
+        _latestSegmentSequence = update.SegmentSequence;
+        _latestSegmentId = update.SegmentId;
+        _latestSegmentIsFinal = false;
+        _primaryPaginator.Reset();
+        _secondaryPaginator.Reset();
+        _clearTimer.Stop();
+        _partialUpdateTimer.Stop();
+        _pendingPartialUpdate = null;
+        return true;
+    }
+
+    private void ClearSubtitleCore(bool resetSegmentState)
     {
         _clearTimer.Stop();
         _partialUpdateTimer.Stop();
@@ -172,59 +227,48 @@ public partial class OverlayWindow : Window
         SecondaryText.Text = string.Empty;
         SecondaryText.Visibility = Visibility.Collapsed;
         SubtitlePanel.Visibility = Visibility.Collapsed;
+
+        if (resetSegmentState)
+        {
+            _latestSegmentId = string.Empty;
+            _latestSegmentSequence = -1;
+            _latestSegmentIsFinal = false;
+            _primaryPaginator.Reset();
+            _secondaryPaginator.Reset();
+        }
     }
 
-    private static int CalculateMaximumTextLength(double fontSize, double maximumHeight)
+    private static bool FitsAvailableSpace(TextBlock textBlock, string text)
     {
-        // 以全角字符宽度估算可见容量；TextTrimming 负责不同字体下的最终兜底。
-        var lineHeight = fontSize * 1.2;
-        var lineCount = Math.Max(1, (int)Math.Floor(maximumHeight / lineHeight));
-        var charactersPerLine = Math.Max(8, (int)Math.Floor(SubtitleTextAreaWidth / fontSize));
-        return lineCount * charactersPerLine;
-    }
-
-    private static string CreateDisplayText(string text, int maximumLength)
-    {
-        var trimmedText = text.Trim();
-        if (trimmedText.Length <= maximumLength)
+        if (string.IsNullOrEmpty(text))
         {
-            return trimmedText;
+            return true;
         }
 
-        var minimumStart = trimmedText.Length - maximumLength;
-        var boundarySearchEnd = Math.Min(
-            minimumStart + OverflowBoundaryLookahead,
-            trimmedText.Length - MinimumVisibleTailLength);
-        var start = -1;
-        for (var index = minimumStart; index < boundarySearchEnd; index++)
+        var availableWidth = textBlock.ActualWidth;
+        if (availableWidth <= 0 || double.IsNaN(availableWidth))
         {
-            if (IsSubtitleBoundary(trimmedText[index]))
-            {
-                start = index + 1;
-                break;
-            }
+            availableWidth = SubtitleTextAreaWidth;
         }
 
-        // 没有合适的标点时按固定块翻页，避免每新增一个字就向前滚动一个字。
-        if (start < 0)
+        var formattedText = new FormattedText(
+            text,
+            CultureInfo.CurrentUICulture,
+            textBlock.FlowDirection,
+            new Typeface(
+                textBlock.FontFamily,
+                textBlock.FontStyle,
+                textBlock.FontWeight,
+                textBlock.FontStretch),
+            textBlock.FontSize,
+            textBlock.Foreground,
+            VisualTreeHelper.GetDpi(textBlock).PixelsPerDip)
         {
-            start = Math.Min(
-                trimmedText.Length - 1,
-                (int)Math.Ceiling(minimumStart / (double)OverflowChunkSize) * OverflowChunkSize);
-        }
+            MaxTextWidth = availableWidth,
+            LineHeight = textBlock.LineHeight
+        };
 
-        if (start < trimmedText.Length && char.IsLowSurrogate(trimmedText[start]))
-        {
-            start--;
-        }
-
-        return $"…{trimmedText[start..].TrimStart()}";
-    }
-
-    private static bool IsSubtitleBoundary(char value)
-    {
-        return value is '，' or '。' or '！' or '？' or '；' or '：'
-            or ',' or '.' or '!' or '?' or ';' or ':' or '\n';
+        return formattedText.Height <= textBlock.MaxHeight + 0.5;
     }
 
     public void ShowPreview()
@@ -235,12 +279,16 @@ public partial class OverlayWindow : Window
                 "实时翻译窗口已准备就绪。",
                 _showSecondary ? "The translation overlay is ready." : string.Empty,
                 true,
-                DateTimeOffset.Now)
+                DateTimeOffset.Now,
+                "preview",
+                0)
             : new SubtitleUpdate(
                 "实时字幕窗口已准备就绪。",
                 string.Empty,
                 true,
-                DateTimeOffset.Now));
+                DateTimeOffset.Now,
+                "preview",
+                0));
         ShowOverlay();
     }
 
