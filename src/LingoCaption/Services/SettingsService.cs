@@ -38,6 +38,7 @@ public sealed class SettingsService
 
             return new AppSettings
             {
+                Mode = ParseMode(stored.Mode),
                 SourceLanguage = stored.SourceLanguage,
                 TargetLanguage = stored.TargetLanguage,
                 ShowSourceText = stored.ShowSourceText,
@@ -59,6 +60,7 @@ public sealed class SettingsService
 
         var stored = new StoredSettings
         {
+            Mode = settings.Mode.ToString(),
             SourceLanguage = settings.SourceLanguage,
             TargetLanguage = settings.TargetLanguage,
             ShowSourceText = settings.ShowSourceText,
@@ -68,11 +70,20 @@ public sealed class SettingsService
         File.WriteAllText(_settingsPath, JsonSerializer.Serialize(stored, _jsonOptions));
     }
 
+    private static TranslationSessionOptions.SessionMode ParseMode(string? value)
+    {
+        return Enum.TryParse(value, ignoreCase: true, out TranslationSessionOptions.SessionMode mode)
+               && Enum.IsDefined(mode)
+            ? mode
+            : TranslationSessionOptions.SessionMode.Translation;
+    }
+
     private sealed class StoredSettings
     {
+        public string Mode { get; set; } = nameof(TranslationSessionOptions.SessionMode.Translation);
         public string SourceLanguage { get; set; } = "en";
         public string TargetLanguage { get; set; } = "zh";
-        public bool ShowSourceText { get; set; } = true;
+        public bool ShowSourceText { get; set; }
         public double SubtitleFontSize { get; set; } = 34;
     }
 }

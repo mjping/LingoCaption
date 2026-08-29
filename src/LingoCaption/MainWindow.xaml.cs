@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Media;
 using LingoCaption.Audio;
 using LingoCaption.Models;
 using LingoCaption.Services;
@@ -7,7 +8,7 @@ using LingoCaption.Translation;
 
 namespace LingoCaption;
 
-/// <summary>应用的组合入口，负责读取设置、控制翻译会话并更新字幕窗口。</summary>
+/// <summary>应用的组合入口，负责读取设置、控制实时字幕会话并更新字幕窗口。</summary>
 public partial class MainWindow : Window
 {
     private static readonly IReadOnlyList<LanguageOption> SourceLanguages =
@@ -80,11 +81,15 @@ public partial class MainWindow : Window
 
         SourceLanguageBox.SelectedIndex = SourceLanguageBox.SelectedIndex < 0 ? 0 : SourceLanguageBox.SelectedIndex;
         TargetLanguageBox.SelectedIndex = TargetLanguageBox.SelectedIndex < 0 ? 0 : TargetLanguageBox.SelectedIndex;
+        TranslationModeButton.IsChecked = settings.Mode == TranslationSessionOptions.SessionMode.Translation;
+        CaptionModeButton.IsChecked = settings.Mode == TranslationSessionOptions.SessionMode.Caption;
+        ApplyModeToUi();
+        ApplyRunningState(isRunning: false);
     }
 
     private async void StartButton_Click(object sender, RoutedEventArgs e)
     {
-        StartButton.IsEnabled = false;
+        ApplyRunningState(isRunning: false, isBusy: true);
         try
         {
             var settings = ReadSettingsFromUi();
@@ -93,17 +98,21 @@ public partial class MainWindow : Window
 
             EnsureOverlay(settings);
             await _controller.StartAsync(new TranslationSessionOptions(
+                settings.Mode,
                 settings.SourceLanguage,
-                settings.TargetLanguage));
+                settings.Mode == TranslationSessionOptions.SessionMode.Translation
+                    ? settings.TargetLanguage
+                    : null,
+                settings.Mode == TranslationSessionOptions.SessionMode.Translation
+                    && settings.ShowSourceText));
 
-            StopButton.IsEnabled = true;
+            ApplyRunningState(isRunning: true);
         }
         catch (Exception ex)
         {
             SetStatus("启动失败");
-            MessageBox.Show(ex.Message, "无法开始翻译", MessageBoxButton.OK, MessageBoxImage.Warning);
-            StartButton.IsEnabled = true;
-            StopButton.IsEnabled = false;
+            MessageBox.Show(ex.Message, "无法开始字幕会话", MessageBoxButton.OK, MessageBoxImage.Warning);
+            ApplyRunningState(isRunning: false);
         }
     }
 
@@ -121,7 +130,24 @@ public partial class MainWindow : Window
 
     private void FontSizeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        _overlay?.Configure(ShowSourceCheckBox.IsChecked == true, e.NewValue);
+        FontSizeValueText.Text = Math.Round(e.NewValue).ToString();
+        _overlay?.Configure(
+            GetSelectedMode(),
+            ShowSourceCheckBox.IsChecked == true,
+            e.NewValue);
+    }
+
+    private void ModeButton_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyModeToUi();
+    }
+
+    private void ShowSourceCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        _overlay?.Configure(
+            GetSelectedMode(),
+            ShowSourceCheckBox.IsChecked == true,
+            FontSizeSlider.Value);
     }
 
     private void Controller_SubtitleUpdated(object? sender, SubtitleUpdate update)
@@ -137,15 +163,20 @@ public partial class MainWindow : Window
 
     private async Task StopSessionAsync()
     {
-        StopButton.IsEnabled = false;
+        ApplyRunningState(isRunning: true, isBusy: true);
         try
         {
             await _controller.StopAsync();
+            SetStatus("已停止");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("停止失败");
+            MessageBox.Show(ex.Message, "无法停止字幕会话", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
-            StartButton.IsEnabled = true;
-            StopButton.IsEnabled = false;
+            ApplyRunningState(isRunning: false);
         }
     }
 
@@ -158,13 +189,14 @@ public partial class MainWindow : Window
             _overlay.Show();
         }
 
-        _overlay.Configure(settings.ShowSourceText, settings.SubtitleFontSize);
+        _overlay.Configure(settings.Mode, settings.ShowSourceText, settings.SubtitleFontSize);
     }
 
     private AppSettings ReadSettingsFromUi()
     {
         return new AppSettings
         {
+            Mode = GetSelectedMode(),
             SourceLanguage = SourceLanguageBox.SelectedValue as string
                 ?? TranslationSessionOptions.AutoDetectSourceLanguageCode,
             TargetLanguage = TargetLanguageBox.SelectedValue as string ?? "zh",
@@ -180,20 +212,77 @@ public partial class MainWindow : Window
             throw new InvalidOperationException(_configurationError);
         }
 
-        if (string.IsNullOrWhiteSpace(settings.SourceLanguage))
+        if (!Enum.IsDefined(settings.Mode))
         {
-            throw new InvalidOperationException("请选择视频语言。");
+            throw new InvalidOperationException("请选择工作模式。");
         }
 
-        if (string.IsNullOrWhiteSpace(settings.TargetLanguage))
+        if (string.IsNullOrWhiteSpace(settings.SourceLanguage))
         {
-            throw new InvalidOperationException("请选择字幕语言。");
+            throw new InvalidOperationException("请选择音频语言。");
         }
+
+        if (settings.Mode == TranslationSessionOptions.SessionMode.Translation
+            && string.IsNullOrWhiteSpace(settings.TargetLanguage))
+        {
+            throw new InvalidOperationException("请选择目标语言。");
+        }
+    }
+
+    private TranslationSessionOptions.SessionMode GetSelectedMode()
+    {
+        return CaptionModeButton.IsChecked == true
+            ? TranslationSessionOptions.SessionMode.Caption
+            : TranslationSessionOptions.SessionMode.Translation;
+    }
+
+    private void ApplyModeToUi()
+    {
+        var isTranslation = GetSelectedMode() == TranslationSessionOptions.SessionMode.Translation;
+        TargetLanguagePanel.Visibility = isTranslation ? Visibility.Visible : Visibility.Collapsed;
+        TargetLanguageColumn.Width = isTranslation ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+        LanguageGapColumn.Width = isTranslation ? new GridLength(18) : new GridLength(0);
+        ShowSourceCheckBox.Visibility = isTranslation ? Visibility.Visible : Visibility.Collapsed;
+
+        LanguageSectionTitle.Text = isTranslation ? "翻译语言" : "识别语言";
+        SourceLanguageLabel.Text = isTranslation ? "源语言" : "音频语言";
+        ModeDescriptionText.Text = isTranslation
+            ? "翻译为目标语言，可选择是否同时请求原文。"
+            : "仅识别系统声音，不生成翻译内容。";
+        ActionHintText.Text = isTranslation
+            ? "原文默认关闭；开启后会额外请求语音识别输出。"
+            : "字幕模式只请求语音识别，不产生翻译输出。";
+        StartButton.Content = isTranslation ? "开始翻译" : "开始字幕";
+
+        _overlay?.Configure(
+            GetSelectedMode(),
+            ShowSourceCheckBox.IsChecked == true,
+            FontSizeSlider.Value);
+    }
+
+    private void ApplyRunningState(bool isRunning, bool isBusy = false)
+    {
+        var protocolOptionsEnabled = !isRunning && !isBusy;
+        TranslationModeButton.IsEnabled = protocolOptionsEnabled;
+        CaptionModeButton.IsEnabled = protocolOptionsEnabled;
+        SourceLanguageBox.IsEnabled = protocolOptionsEnabled;
+        TargetLanguageBox.IsEnabled = protocolOptionsEnabled;
+        ShowSourceCheckBox.IsEnabled = protocolOptionsEnabled;
+
+        StartButton.IsEnabled = !isRunning && !isBusy;
+        StopButton.IsEnabled = isRunning && !isBusy;
+        PreviewButton.IsEnabled = !isBusy;
     }
 
     private void SetStatus(string status)
     {
         StatusText.Text = status;
+        var isError = status.Contains("失败", StringComparison.Ordinal)
+                      || status.Contains("错误", StringComparison.Ordinal)
+                      || status.Contains("中断", StringComparison.Ordinal);
+        var isIdle = status is "未启动" or "已停止";
+        StatusDot.Fill = (Brush)FindResource(
+            isError ? "DangerBrush" : isIdle ? "TextMutedBrush" : "SuccessBrush");
     }
 
     private async void Window_Closing(object? sender, CancelEventArgs e)

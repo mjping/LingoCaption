@@ -1,8 +1,8 @@
 namespace LingoCaption.Models;
 
-/// <summary>一次原文与译文的局部或最终快照。</summary>
+/// <summary>一次主字幕与可选辅助字幕的局部或最终快照。</summary>
 public sealed record SubtitleUpdate(
-    string SourceText,
-    string TranslatedText,
+    string PrimaryText,
+    string SecondaryText,
     bool IsFinal,
     DateTimeOffset ReceivedAt);

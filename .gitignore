@@ -1,9 +1,44 @@
+# Build outputs
 bin/
 obj/
+artifacts/
+*.nupkg
+
+# IDE and user-specific state
 .vs/
 .idea/
 *.user
 *.suo
-*.nupkg
-artifacts/
+
+# Local configuration and credentials
 **/appsettings.local.json
+
+# Local documentation and plans
+*.md
+!/README.md
+!/AGENTS.md
+
+# Test results and coverage reports
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+coverage/
+coverage.*
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.bak
+*.swp
+~$*
+Thumbs.db
+Desktop.ini
+
+# Captured audio
+*.wav
+*.pcm
+*.raw
+*.mp3
+*.flac

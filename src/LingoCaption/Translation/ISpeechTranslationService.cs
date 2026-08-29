@@ -3,7 +3,7 @@ using LingoCaption.Models;
 namespace LingoCaption.Translation;
 
 /// <summary>
-/// 定义流式语音翻译提供商。调用方推送 PCM，提供商异步发布原文和译文。
+/// 定义流式语音字幕提供商。调用方推送 PCM，提供商异步发布翻译或识别字幕。
 /// </summary>
 public interface ISpeechTranslationService : IAsyncDisposable
 {
@@ -15,7 +15,7 @@ public interface ISpeechTranslationService : IAsyncDisposable
 
     bool IsRunning { get; }
 
-    /// <summary>建立并初始化指定语言方向的实时翻译会话。</summary>
+    /// <summary>建立并初始化指定模式和语言的实时字幕会话。</summary>
     Task StartAsync(TranslationSessionOptions options, CancellationToken cancellationToken = default);
 
     /// <summary>非阻塞地提交一帧 16 kHz、16-bit、单声道 PCM 音频。</summary>
