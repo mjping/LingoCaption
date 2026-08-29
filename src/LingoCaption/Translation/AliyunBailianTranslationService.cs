@@ -14,6 +14,9 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 {
     // 有界队列限制网络变慢时的内存占用；写满后优先保持实时性而不是积压旧音频。
     private const int AudioQueueCapacity = 128;
+    private const int MaxRetainedSubtitleSegments = 12;
+    private const int TranslationSilenceDurationMs = 700;
+    private const int CaptionSilenceDurationMs = 450;
     private const string AsrRealtimeModel = "qwen3-asr-flash-realtime";
     private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(8);
@@ -36,16 +39,15 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
     private bool _isRunning;
     private int _audioBacklogReported;
 
-    // 两种协议共用接收循环，并在此归一为主字幕与可选辅助字幕。
+    // 两种协议共用接收循环，并按服务端消息项隔离各语音段的原文与译文。
     private TranslationSessionOptions.SessionMode _sessionMode;
     private bool _requestSourceText;
-    private string _primaryText = string.Empty;
-    private string _secondaryText = string.Empty;
-    private bool _primaryIsFinal;
-    private bool _secondaryIsFinal;
-    private string _lastPublishedPrimaryText = string.Empty;
-    private string _lastPublishedSecondaryText = string.Empty;
-    private bool _lastPublishedIsFinal;
+    private readonly Dictionary<string, SubtitleSegmentState> _subtitleSegments =
+        new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _translationItemSegments =
+        new(StringComparer.Ordinal);
+    private readonly Queue<string> _subtitleSegmentOrder = new();
+    private long _nextSubtitleSegmentSequence;
 
     public AliyunBailianTranslationService(AliyunBailianOptions providerOptions)
     {
@@ -376,10 +378,10 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         {
             type = "server_vad",
             threshold = 0.2,
-            // 翻译需要更完整的上下文；纯字幕保留略快的断句速度。
+            // 多人对话优先及时断句；翻译仍保留比纯字幕更长的上下文。
             silence_duration_ms = options.Mode == TranslationSessionOptions.SessionMode.Translation
-                ? 1000
-                : 800
+                ? TranslationSilenceDurationMs
+                : CaptionSilenceDurationMs
         };
 
         // 捕获格式、ASR 输入格式和采样率必须同步修改，否则会导致识别速度或音高异常。
@@ -523,40 +525,59 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 break;
 
             case "input_audio_buffer.speech_started":
-                // 服务端 VAD 检测到新语音段时清除上一段的字幕聚合状态。
-                ResetSubtitleState();
+                BeginSubtitleSegment(root);
+                break;
+
+            case "input_audio_buffer.speech_stopped":
+                MarkSubtitleSegmentStopped(root);
+                break;
+
+            case "conversation.item.created":
+                RegisterConversationItem(root);
                 break;
 
             case "conversation.item.input_audio_transcription.text":
                 // 只发布已确认的 text；stash 是可能被后续事件反复修订的临时尾部。
+                var partialTranscriptionSegment = GetInputSubtitleSegment(root);
+                if (partialTranscriptionSegment is null)
+                {
+                    break;
+                }
+
                 var stableTranscription = ReadString(root, "text");
                 if (_sessionMode == TranslationSessionOptions.SessionMode.Caption)
                 {
-                    _primaryText = stableTranscription;
-                    _primaryIsFinal = false;
-                    PublishSubtitle();
+                    partialTranscriptionSegment.PrimaryText = stableTranscription;
+                    partialTranscriptionSegment.PrimaryIsFinal = false;
+                    PublishSubtitle(partialTranscriptionSegment);
                 }
                 else if (_requestSourceText)
                 {
-                    _secondaryText = stableTranscription;
-                    _secondaryIsFinal = false;
-                    PublishSubtitle();
+                    partialTranscriptionSegment.SecondaryText = stableTranscription;
+                    partialTranscriptionSegment.SecondaryIsFinal = false;
+                    PublishSubtitle(partialTranscriptionSegment);
                 }
                 break;
 
             case "conversation.item.input_audio_transcription.completed":
+                var completedTranscriptionSegment = GetInputSubtitleSegment(root);
+                if (completedTranscriptionSegment is null)
+                {
+                    break;
+                }
+
                 var completedTranscription = ReadString(root, "transcript");
                 if (_sessionMode == TranslationSessionOptions.SessionMode.Caption)
                 {
-                    _primaryText = completedTranscription;
-                    _primaryIsFinal = true;
-                    PublishSubtitle();
+                    completedTranscriptionSegment.PrimaryText = completedTranscription;
+                    completedTranscriptionSegment.PrimaryIsFinal = true;
+                    PublishSubtitle(completedTranscriptionSegment);
                 }
                 else if (_requestSourceText)
                 {
-                    _secondaryText = completedTranscription;
-                    _secondaryIsFinal = true;
-                    PublishSubtitle();
+                    completedTranscriptionSegment.SecondaryText = completedTranscription;
+                    completedTranscriptionSegment.SecondaryIsFinal = true;
+                    PublishSubtitle(completedTranscriptionSegment);
                 }
                 break;
 
@@ -566,10 +587,16 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     break;
                 }
 
+                var partialTranslationSegment = GetTranslationSubtitleSegment(root);
+                if (partialTranslationSegment is null)
+                {
+                    break;
+                }
+
                 // 实时性要求低于稳定性，因此不展示可能被后续事件修订的 stash。
-                _primaryText = ReadString(root, "text");
-                _primaryIsFinal = false;
-                PublishSubtitle();
+                partialTranslationSegment.PrimaryText = ReadString(root, "text");
+                partialTranslationSegment.PrimaryIsFinal = false;
+                PublishSubtitle(partialTranslationSegment);
                 break;
 
             case "response.text.done":
@@ -578,9 +605,15 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     break;
                 }
 
-                _primaryText = ReadString(root, "text");
-                _primaryIsFinal = true;
-                PublishSubtitle();
+                var completedTranslationSegment = GetTranslationSubtitleSegment(root);
+                if (completedTranslationSegment is null)
+                {
+                    break;
+                }
+
+                completedTranslationSegment.PrimaryText = ReadString(root, "text");
+                completedTranslationSegment.PrimaryIsFinal = true;
+                PublishSubtitle(completedTranslationSegment);
                 break;
 
             case "conversation.item.input_audio_transcription.failed":
@@ -602,46 +635,179 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         }
     }
 
-    private void PublishSubtitle()
+    private void BeginSubtitleSegment(JsonElement root)
     {
-        // 两类事件到达顺序不固定，因此每次发布当前可用的完整快照。
-        if (string.IsNullOrWhiteSpace(_primaryText)
-            && string.IsNullOrWhiteSpace(_secondaryText))
+        var inputItemId = ReadString(root, "item_id");
+        if (string.IsNullOrWhiteSpace(inputItemId))
         {
             return;
         }
 
-        var primaryText = _primaryText.Trim();
-        var secondaryText = _secondaryText.Trim();
-        var isFinal = _primaryIsFinal && (!_requestSourceText || _secondaryIsFinal);
-        if (string.Equals(primaryText, _lastPublishedPrimaryText, StringComparison.Ordinal)
-            && string.Equals(secondaryText, _lastPublishedSecondaryText, StringComparison.Ordinal)
-            && isFinal == _lastPublishedIsFinal)
+        GetOrCreateSubtitleSegment(inputItemId);
+    }
+
+    private void MarkSubtitleSegmentStopped(JsonElement root)
+    {
+        var inputItemId = ReadString(root, "item_id");
+        if (_subtitleSegments.TryGetValue(inputItemId, out var segment))
+        {
+            segment.SpeechStopped = true;
+        }
+    }
+
+    private void RegisterConversationItem(JsonElement root)
+    {
+        if (!root.TryGetProperty("item", out var item))
         {
             return;
         }
 
-        _lastPublishedPrimaryText = primaryText;
-        _lastPublishedSecondaryText = secondaryText;
-        _lastPublishedIsFinal = isFinal;
+        var itemId = ReadString(item, "id");
+        var role = ReadString(item, "role");
+        if (string.IsNullOrWhiteSpace(itemId))
+        {
+            return;
+        }
+
+        if (string.Equals(role, "user", StringComparison.Ordinal))
+        {
+            GetOrCreateSubtitleSegment(itemId);
+            return;
+        }
+
+        if (!string.Equals(role, "assistant", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var inputItemId = ReadString(root, "previous_item_id");
+        if (string.IsNullOrWhiteSpace(inputItemId))
+        {
+            return;
+        }
+
+        GetOrCreateSubtitleSegment(inputItemId);
+        _translationItemSegments[itemId] = inputItemId;
+    }
+
+    private SubtitleSegmentState? GetInputSubtitleSegment(JsonElement root)
+    {
+        var inputItemId = ReadString(root, "item_id");
+        return string.IsNullOrWhiteSpace(inputItemId)
+            ? null
+            : GetOrCreateSubtitleSegment(inputItemId);
+    }
+
+    private SubtitleSegmentState? GetTranslationSubtitleSegment(JsonElement root)
+    {
+        var translationItemId = ReadString(root, "item_id");
+        if (string.IsNullOrWhiteSpace(translationItemId)
+            || !_translationItemSegments.TryGetValue(translationItemId, out var inputItemId))
+        {
+            return null;
+        }
+
+        return _subtitleSegments.TryGetValue(inputItemId, out var segment)
+            ? segment
+            : null;
+    }
+
+    private SubtitleSegmentState GetOrCreateSubtitleSegment(string segmentId)
+    {
+        if (_subtitleSegments.TryGetValue(segmentId, out var existingSegment))
+        {
+            return existingSegment;
+        }
+
+        var segment = new SubtitleSegmentState(segmentId, ++_nextSubtitleSegmentSequence);
+        _subtitleSegments.Add(segmentId, segment);
+        _subtitleSegmentOrder.Enqueue(segmentId);
+        TrimSubtitleSegments();
+        return segment;
+    }
+
+    private void TrimSubtitleSegments()
+    {
+        while (_subtitleSegments.Count > MaxRetainedSubtitleSegments
+               && _subtitleSegmentOrder.TryDequeue(out var expiredSegmentId))
+        {
+            _subtitleSegments.Remove(expiredSegmentId);
+            foreach (var translationItemId in _translationItemSegments
+                         .Where(entry => string.Equals(
+                             entry.Value,
+                             expiredSegmentId,
+                             StringComparison.Ordinal))
+                         .Select(entry => entry.Key)
+                         .ToArray())
+            {
+                _translationItemSegments.Remove(translationItemId);
+            }
+        }
+    }
+
+    private void PublishSubtitle(SubtitleSegmentState segment)
+    {
+        // 同一语音段的原文和译文到达顺序不固定，因此每次发布该段的完整快照。
+        if (string.IsNullOrWhiteSpace(segment.PrimaryText)
+            && string.IsNullOrWhiteSpace(segment.SecondaryText))
+        {
+            return;
+        }
+
+        var primaryText = segment.PrimaryText.Trim();
+        var secondaryText = segment.SecondaryText.Trim();
+        var isFinal = segment.PrimaryIsFinal
+            && (!_requestSourceText || segment.SecondaryIsFinal);
+        if (string.Equals(primaryText, segment.LastPublishedPrimaryText, StringComparison.Ordinal)
+            && string.Equals(
+                secondaryText,
+                segment.LastPublishedSecondaryText,
+                StringComparison.Ordinal)
+            && isFinal == segment.LastPublishedIsFinal)
+        {
+            return;
+        }
+
+        segment.LastPublishedPrimaryText = primaryText;
+        segment.LastPublishedSecondaryText = secondaryText;
+        segment.LastPublishedIsFinal = isFinal;
         SubtitleUpdated?.Invoke(
             this,
             new SubtitleUpdate(
                 primaryText,
                 secondaryText,
                 isFinal,
-                DateTimeOffset.Now));
+                DateTimeOffset.Now,
+                segment.Id,
+                segment.Sequence));
     }
 
     private void ResetSubtitleState()
     {
-        _primaryText = string.Empty;
-        _secondaryText = string.Empty;
-        _primaryIsFinal = false;
-        _secondaryIsFinal = false;
-        _lastPublishedPrimaryText = string.Empty;
-        _lastPublishedSecondaryText = string.Empty;
-        _lastPublishedIsFinal = false;
+        _subtitleSegments.Clear();
+        _translationItemSegments.Clear();
+        _subtitleSegmentOrder.Clear();
+        _nextSubtitleSegmentSequence = 0;
+    }
+
+    private sealed class SubtitleSegmentState
+    {
+        public SubtitleSegmentState(string id, long sequence)
+        {
+            Id = id;
+            Sequence = sequence;
+        }
+
+        public string Id { get; }
+        public long Sequence { get; }
+        public string PrimaryText { get; set; } = string.Empty;
+        public string SecondaryText { get; set; } = string.Empty;
+        public bool PrimaryIsFinal { get; set; }
+        public bool SecondaryIsFinal { get; set; }
+        public bool SpeechStopped { get; set; }
+        public string LastPublishedPrimaryText { get; set; } = string.Empty;
+        public string LastPublishedSecondaryText { get; set; } = string.Empty;
+        public bool LastPublishedIsFinal { get; set; }
     }
 
     private string SanitizeProviderMessage(string message)
