@@ -1,20 +1,60 @@
 namespace LingoCaption.Services;
 
-/// <summary>将持续增长的语音段文本滚动为适合字幕窗口显示的短页。</summary>
+/// <summary>当前字幕页的上下文、服务端确认边界、预测稳定边界与续页状态。</summary>
+internal readonly record struct SubtitlePagePresentation(
+    string Text,
+    int ContextTextLength,
+    int StableTextLength,
+    int PredictedStableTextLength,
+    bool IsContinuation)
+{
+    public static SubtitlePagePresentation Empty { get; } =
+        new(string.Empty, 0, 0, 0, false);
+}
+
+/// <summary>将持续增长的语音段文本按顺序分页，确保每段文字至少上屏一次。</summary>
 internal sealed class SubtitleTextPaginator
 {
-    private const int BoundaryLookahead = 24;
-    private const int OverflowAdvanceBuffer = 8;
-    private const int MinimumVisibleTailLength = 12;
-    private const int MinimumTimedPageLength = 24;
-    private static readonly TimeSpan MaximumPageDuration = TimeSpan.FromSeconds(5);
+    private const double MinimumNaturalBoundaryFillRatio = 0.9;
 
     private string _lastText = string.Empty;
-    private int _startIndex;
+    // pageStart 可包含上一页最后一行；pageContentStart 始终指向本页首次出现的内容。
+    private int _pageStart;
+    private int _pageContentStart;
+    private int _pageEnd;
+    private int _stableTextLength;
+    private int _predictedStableTextLength;
+    private int _maximumVisibleTextLength;
     private DateTimeOffset _pageStartedAt;
+    private DateTimeOffset? _pageFullyStableAt;
 
-    public string Update(
+    public bool HasPendingText =>
+        FindNextContentStart(_lastText, _pageEnd) < _lastText.Length;
+
+    public int CurrentPageReadingUnitCount
+    {
+        get
+        {
+            if (_lastText.Length == 0)
+            {
+                return 0;
+            }
+
+            var contentStart = Math.Clamp(_pageContentStart, _pageStart, _pageEnd);
+            return SubtitleTextMetrics.CountReadingUnits(
+                _lastText.AsSpan(contentStart, _pageEnd - contentStart));
+        }
+    }
+
+    public int PendingReadingUnitCount => _lastText.Length == 0
+        ? 0
+        : SubtitleTextMetrics.CountReadingUnits(_lastText.AsSpan(_pageEnd));
+
+    public SubtitlePagePresentation Update(
         string text,
+        int stableTextLength,
+        int predictedStableTextLength,
+        int maximumVisibleTextLength,
         DateTimeOffset receivedAt,
         Func<string, bool> fitsAvailableSpace)
     {
@@ -24,149 +64,475 @@ internal sealed class SubtitleTextPaginator
         if (normalizedText.Length == 0)
         {
             Reset();
-            return string.Empty;
+            return SubtitlePagePresentation.Empty;
         }
 
-        var isFirstUpdate = _lastText.Length == 0;
-        var continuesPreviousText = isFirstUpdate
-            || normalizedText.StartsWith(_lastText, StringComparison.Ordinal);
-        var hasNewText = normalizedText.Length > _lastText.Length;
-        if (isFirstUpdate || !continuesPreviousText || _startIndex >= normalizedText.Length)
+        var previousPresentation = CreateCurrentPresentation();
+        var pageTimingRestarted = false;
+        _stableTextLength = Math.Clamp(stableTextLength, 0, normalizedText.Length);
+        _predictedStableTextLength = Math.Clamp(
+            predictedStableTextLength,
+            _stableTextLength,
+            normalizedText.Length);
+        _maximumVisibleTextLength = Math.Clamp(
+            maximumVisibleTextLength,
+            0,
+            normalizedText.Length);
+
+        if (_lastText.Length == 0)
         {
-            _startIndex = 0;
+            _lastText = normalizedText;
+            _pageStart = 0;
+            _pageContentStart = 0;
             _pageStartedAt = receivedAt;
+            RebuildCurrentPage(fitsAvailableSpace);
+            pageTimingRestarted = true;
+        }
+        else
+        {
+            var previousText = _lastText;
+            var previousPageHadPendingText = HasPendingText;
+            var commonPrefixLength = GetCommonPrefixLength(previousText, normalizedText);
+            var isPureAppend = commonPrefixLength == previousText.Length
+                && normalizedText.Length >= previousText.Length;
+            _lastText = normalizedText;
+
+            if (_pageContentStart >= normalizedText.Length
+                || commonPrefixLength < _pageContentStart)
+            {
+                _pageStart = FindRevisionPageStart(normalizedText, commonPrefixLength);
+                _pageContentStart = _pageStart;
+                _pageStartedAt = receivedAt;
+                RebuildCurrentPage(fitsAvailableSpace);
+                pageTimingRestarted = true;
+            }
+            else if (commonPrefixLength < _pageEnd)
+            {
+                // stash 修订了当前页时重新计时，确保修订后的文字也有可读的驻留时间。
+                _pageStartedAt = receivedAt;
+                RebuildCurrentPage(fitsAvailableSpace);
+                pageTimingRestarted = true;
+            }
+            else if (!previousPageHadPendingText)
+            {
+                // 实时尾部尽量填满两行；纯追加时不得因新出现的断句点而向前回缩。
+                var previousPageEnd = _pageEnd;
+                RebuildCurrentPage(fitsAvailableSpace);
+                if (isPureAppend && _pageEnd < previousPageEnd)
+                {
+                    _pageEnd = previousPageEnd;
+                }
+            }
         }
 
-        _lastText = normalizedText;
-        var displayText = CreateDisplayText(normalizedText, _startIndex);
-        if (!fitsAvailableSpace(displayText))
+        var presentation = CreateCurrentPresentation();
+        RefreshPageStability(
+            receivedAt,
+            pageTimingRestarted
+                || !string.Equals(
+                    previousPresentation.Text,
+                    presentation.Text,
+                    StringComparison.Ordinal));
+        return presentation;
+    }
+
+    public bool TryAdvance(
+        DateTimeOffset now,
+        TimeSpan pageDisplayDuration,
+        TimeSpan minimumStableDuration,
+        Func<string, bool> fitsAvailableSpace,
+        Func<string, int>? findCarryoverStart,
+        out SubtitlePagePresentation presentation)
+    {
+        ArgumentNullException.ThrowIfNull(fitsAvailableSpace);
+        if (pageDisplayDuration < TimeSpan.Zero)
         {
-            _startIndex = FindOverflowStart(
-                normalizedText,
-                _startIndex,
-                fitsAvailableSpace);
-            _pageStartedAt = receivedAt;
-        }
-        else if (hasNewText
-                 && receivedAt - _pageStartedAt >= MaximumPageDuration
-                 && TryFindTimedPageStart(normalizedText, _startIndex, out var timedPageStart))
-        {
-            _startIndex = timedPageStart;
-            _pageStartedAt = receivedAt;
+            throw new ArgumentOutOfRangeException(nameof(pageDisplayDuration));
         }
 
-        return CreateDisplayText(normalizedText, _startIndex);
+        if (minimumStableDuration < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(minimumStableDuration));
+        }
+
+        if (!CanAdvance(now, pageDisplayDuration, minimumStableDuration))
+        {
+            presentation = CreateCurrentPresentation();
+            return false;
+        }
+
+        AdvanceCore(now, fitsAvailableSpace, findCarryoverStart);
+        presentation = CreateCurrentPresentation();
+        return true;
     }
 
     public void Reset()
     {
         _lastText = string.Empty;
-        _startIndex = 0;
+        _pageStart = 0;
+        _pageContentStart = 0;
+        _pageEnd = 0;
+        _stableTextLength = 0;
+        _predictedStableTextLength = 0;
+        _maximumVisibleTextLength = 0;
         _pageStartedAt = default;
+        _pageFullyStableAt = null;
     }
 
-    private static int FindOverflowStart(
+    private bool CanAdvance(
+        DateTimeOffset now,
+        TimeSpan pageDisplayDuration,
+        TimeSpan minimumStableDuration)
+    {
+        // stash 可能被后续事件改写；当前页全部进入稳定前缀后才能前进，避免回退重播。
+        return HasPendingText
+            && _pageEnd <= _stableTextLength
+            && _pageFullyStableAt is { } pageFullyStableAt
+            && now - _pageStartedAt >= pageDisplayDuration
+            && now - pageFullyStableAt >= minimumStableDuration;
+    }
+
+    private void AdvanceCore(
+        DateTimeOffset now,
+        Func<string, bool> fitsAvailableSpace,
+        Func<string, int>? findCarryoverStart)
+    {
+        var previousPageEnd = _pageEnd;
+        var nextContentStart = FindNextContentStart(_lastText, previousPageEnd);
+        var nextPageStart = findCarryoverStart is null
+            ? nextContentStart
+            : GetCarryoverStart(
+                findCarryoverStart,
+                previousPageEnd,
+                nextContentStart);
+        _pageStart = nextPageStart;
+        _pageContentStart = nextContentStart;
+        _pageStartedAt = now;
+        RebuildCurrentPage(fitsAvailableSpace);
+        RefreshPageStability(now, visibleContentChanged: true);
+    }
+
+    private int GetCarryoverStart(
+        Func<string, int> findCarryoverStart,
+        int previousPageEnd,
+        int nextContentStart)
+    {
+        var presentation = CreateCurrentPresentation();
+        if (presentation.ContextTextLength > 0)
+        {
+            // 滚动页的新内容被强制放在第二行；下一页直接复用这一整行。
+            return _pageContentStart;
+        }
+
+        var displayStart = Math.Clamp(
+            findCarryoverStart(presentation.Text),
+            0,
+            presentation.Text.Length);
+        var normalizedPageStart = NormalizeStartIndex(_lastText, _pageStart);
+        var normalizedPageEnd = NormalizeEndIndex(
+            _lastText,
+            normalizedPageStart,
+            previousPageEnd);
+        var (visibleStart, visibleEnd) = GetVisibleRange(
+            _lastText,
+            normalizedPageStart,
+            normalizedPageEnd);
+        var leadingEllipsisLength = _pageContentStart <= _pageStart
+            && ShouldPrefixEllipsis(_lastText, normalizedPageStart)
+            ? 1
+            : 0;
+        var rawStart = visibleStart + Math.Max(0, displayStart - leadingEllipsisLength);
+        rawStart = Math.Clamp(rawStart, visibleStart, visibleEnd);
+        if (rawStart > visibleStart
+            && rawStart < _lastText.Length
+            && char.IsLowSurrogate(_lastText[rawStart]))
+        {
+            rawStart--;
+        }
+
+        rawStart = FindNextContentStart(_lastText, rawStart);
+        return rawStart < previousPageEnd ? rawStart : nextContentStart;
+    }
+
+    private void RefreshPageStability(
+        DateTimeOffset observedAt,
+        bool visibleContentChanged)
+    {
+        if (_lastText.Length == 0 || _pageEnd > _stableTextLength)
+        {
+            _pageFullyStableAt = null;
+            return;
+        }
+
+        if (visibleContentChanged || _pageFullyStableAt is null)
+        {
+            _pageFullyStableAt = observedAt;
+        }
+    }
+
+    private void RebuildCurrentPage(Func<string, bool> fitsAvailableSpace)
+    {
+        _pageStart = FindNextContentStart(_lastText, _pageStart);
+        _pageContentStart = Math.Clamp(
+            _pageContentStart,
+            _pageStart,
+            _lastText.Length);
+        _pageEnd = FindPageEnd(
+            _lastText,
+            _pageStart,
+            _pageContentStart,
+            suppressLeadingEllipsis: _pageContentStart > _pageStart,
+            fitsAvailableSpace);
+    }
+
+    private static int FindPageEnd(
         string text,
-        int currentStart,
+        int startIndex,
+        int contentStartIndex,
+        bool suppressLeadingEllipsis,
         Func<string, bool> fitsAvailableSpace)
     {
-        var low = Math.Min(currentStart + 1, text.Length - 1);
-        var high = text.Length - 1;
-        var firstFittingStart = high;
-        while (low <= high)
+        contentStartIndex = Math.Clamp(contentStartIndex, startIndex, text.Length);
+        var maximumFittingEnd = FindMaximumFittingEnd(
+            text,
+            startIndex,
+            contentStartIndex,
+            suppressLeadingEllipsis,
+            fitsAvailableSpace);
+        if (maximumFittingEnd >= text.Length)
         {
-            var middle = low + ((high - low) / 2);
-            if (fitsAvailableSpace(CreateDisplayText(text, middle)))
-            {
-                firstFittingStart = middle;
-                high = middle - 1;
-            }
-            else
-            {
-                low = middle + 1;
-            }
+            return text.Length;
         }
 
-        var naturalStart = FindBoundaryAfter(text, firstFittingStart);
-        if (naturalStart > firstFittingStart)
+        if (maximumFittingEnd <= contentStartIndex)
         {
-            return NormalizeStartIndex(text, naturalStart);
+            return maximumFittingEnd;
         }
 
-        // 多向前滚动几个字符，为后续流式文字留出空间，避免每新增一个字就跳动一次。
-        var latestBufferedStart = text.Length - MinimumVisibleTailLength;
-        if (latestBufferedStart > firstFittingStart)
+        var maximumNewContentDisplayUnits = SubtitleTextMetrics.CountDisplayUnits(
+            text.AsSpan(
+                contentStartIndex,
+                maximumFittingEnd - contentStartIndex));
+        if (maximumNewContentDisplayUnits <= 0)
         {
-            firstFittingStart = Math.Min(
-                latestBufferedStart,
-                firstFittingStart + OverflowAdvanceBuffer);
+            return maximumFittingEnd;
         }
 
-        return NormalizeStartIndex(text, firstFittingStart);
+        var minimumBoundaryEnd = SubtitleTextMetrics.FindEndAtDisplayUnitLimit(
+            text,
+            contentStartIndex,
+            maximumNewContentDisplayUnits * MinimumNaturalBoundaryFillRatio);
+        var naturalEnd = FindNaturalBoundaryEnd(
+            text,
+            minimumBoundaryEnd,
+            maximumFittingEnd);
+
+        return naturalEnd >= 0 ? naturalEnd : maximumFittingEnd;
     }
 
-    private static int FindBoundaryAfter(string text, int minimumStart)
+    private static int FindNaturalBoundaryEnd(
+        string text,
+        int minimumEnd,
+        int maximumEnd)
     {
-        var searchEnd = Math.Min(
-            text.Length - MinimumVisibleTailLength,
-            minimumStart + BoundaryLookahead);
-        for (var index = minimumStart; index < searchEnd; index++)
+        // 只在页面最后约一成容量内寻找断点，优先完整句，避免为了断句浪费第二行。
+        var firstCandidateIndex = Math.Max(0, minimumEnd - 1);
+        for (var index = maximumEnd - 1; index >= firstCandidateIndex; index--)
         {
-            if (IsSubtitleBoundary(text[index]) || char.IsWhiteSpace(text[index]))
+            if (IsSentenceBoundary(text[index]))
             {
                 return index + 1;
             }
         }
 
-        return minimumStart;
+        for (var index = maximumEnd - 1; index >= firstCandidateIndex; index--)
+        {
+            if (!IsSubtitleBoundary(text[index]) && !char.IsWhiteSpace(text[index]))
+            {
+                continue;
+            }
+
+            return index + 1;
+        }
+
+        return -1;
     }
 
-    private static bool TryFindTimedPageStart(
+    private static int FindMaximumFittingEnd(
         string text,
-        int currentStart,
-        out int nextStart)
+        int startIndex,
+        int contentStartIndex,
+        bool suppressLeadingEllipsis,
+        Func<string, bool> fitsAvailableSpace)
     {
-        var currentPageLength = text.Length - currentStart;
-        if (currentPageLength < MinimumTimedPageLength)
+        var low = startIndex + 1;
+        var high = text.Length;
+        var maximumFittingEnd = NormalizeEndIndex(text, startIndex, low);
+        while (low <= high)
         {
-            nextStart = currentStart;
-            return false;
-        }
-
-        var earliestStart = currentStart + MinimumVisibleTailLength;
-        var latestStart = text.Length - MinimumVisibleTailLength;
-        for (var index = latestStart - 1; index >= earliestStart; index--)
-        {
-            if (IsSentenceBoundary(text[index]))
+            var middle = low + ((high - low) / 2);
+            var candidateEnd = NormalizeEndIndex(text, startIndex, middle);
+            if (fitsAvailableSpace(CreateDisplayText(
+                    text,
+                    startIndex,
+                    candidateEnd,
+                    contentStartIndex,
+                    suppressLeadingEllipsis)))
             {
-                nextStart = NormalizeStartIndex(text, index + 1);
-                return true;
+                maximumFittingEnd = candidateEnd;
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
             }
         }
 
-        for (var index = latestStart - 1; index >= earliestStart; index--)
-        {
-            if (IsSubtitleBoundary(text[index]) || char.IsWhiteSpace(text[index]))
-            {
-                nextStart = NormalizeStartIndex(text, index + 1);
-                return true;
-            }
-        }
-
-        nextStart = NormalizeStartIndex(text, currentStart + (currentPageLength / 2));
-        return nextStart > currentStart;
+        return maximumFittingEnd;
     }
 
-    private static string CreateDisplayText(string text, int startIndex)
+    private SubtitlePagePresentation CreateCurrentPresentation()
+    {
+        if (_lastText.Length == 0 || _maximumVisibleTextLength <= _pageStart)
+        {
+            return SubtitlePagePresentation.Empty;
+        }
+
+        var startIndex = NormalizeStartIndex(_lastText, _pageStart);
+        var endIndex = NormalizeEndIndex(
+            _lastText,
+            startIndex,
+            Math.Min(_pageEnd, _maximumVisibleTextLength));
+        var (visibleStart, visibleEnd) = GetVisibleRange(_lastText, startIndex, endIndex);
+        var hasLeadingEllipsis = _pageContentStart <= _pageStart
+            && ShouldPrefixEllipsis(_lastText, startIndex);
+        var visibleText = _lastText[visibleStart..visibleEnd];
+        var displayText = hasLeadingEllipsis ? $"…{visibleText}" : visibleText;
+        var stableEnd = Math.Clamp(_stableTextLength, visibleStart, visibleEnd);
+        if (stableEnd > visibleStart
+            && stableEnd < visibleEnd
+            && char.IsHighSurrogate(_lastText[stableEnd - 1]))
+        {
+            stableEnd--;
+        }
+
+        var stableDisplayLength = stableEnd - visibleStart + (hasLeadingEllipsis ? 1 : 0);
+        var predictedStableEnd = Math.Clamp(
+            _predictedStableTextLength,
+            stableEnd,
+            visibleEnd);
+        if (predictedStableEnd > stableEnd
+            && predictedStableEnd < visibleEnd
+            && char.IsHighSurrogate(_lastText[predictedStableEnd - 1]))
+        {
+            predictedStableEnd--;
+        }
+
+        var predictedStableDisplayLength = predictedStableEnd - visibleStart
+            + (hasLeadingEllipsis ? 1 : 0);
+        var contextEnd = Math.Clamp(_pageContentStart, visibleStart, visibleEnd);
+        if (contextEnd > visibleStart
+            && contextEnd < visibleEnd
+            && char.IsHighSurrogate(_lastText[contextEnd - 1]))
+        {
+            contextEnd--;
+        }
+
+        var hasContext = contextEnd > visibleStart;
+        var contextDisplayLength = contextEnd - visibleStart
+            + (hasContext && hasLeadingEllipsis ? 1 : 0);
+        return new SubtitlePagePresentation(
+            displayText,
+            Math.Clamp(contextDisplayLength, 0, displayText.Length),
+            Math.Clamp(stableDisplayLength, 0, displayText.Length),
+            Math.Clamp(predictedStableDisplayLength, 0, displayText.Length),
+            _pageStart > 0);
+    }
+
+    private static string CreateDisplayText(
+        string text,
+        int startIndex,
+        int endIndex,
+        int contentStartIndex,
+        bool suppressLeadingEllipsis)
     {
         startIndex = NormalizeStartIndex(text, startIndex);
-        var visibleText = text[startIndex..].TrimStart();
-        if (startIndex == 0 || IsSentenceBoundary(text[startIndex - 1]))
+        endIndex = NormalizeEndIndex(text, startIndex, endIndex);
+        var (visibleStart, visibleEnd) = GetVisibleRange(text, startIndex, endIndex);
+        contentStartIndex = Math.Clamp(contentStartIndex, visibleStart, visibleEnd);
+        if (contentStartIndex > visibleStart && contentStartIndex < visibleEnd)
         {
-            return visibleText;
+            var contextText = text[visibleStart..contentStartIndex].TrimEnd();
+            var contentText = text[contentStartIndex..visibleEnd].TrimStart();
+            if (contextText.Length > 0 && contentText.Length > 0)
+            {
+                return $"{contextText}\n{contentText}";
+            }
         }
 
-        return $"…{visibleText}";
+        var visibleText = text[visibleStart..visibleEnd];
+
+        return !suppressLeadingEllipsis && ShouldPrefixEllipsis(text, startIndex)
+            ? $"…{visibleText}"
+            : visibleText;
+    }
+
+    private static (int Start, int End) GetVisibleRange(
+        string text,
+        int startIndex,
+        int endIndex)
+    {
+        while (startIndex < endIndex && char.IsWhiteSpace(text[startIndex]))
+        {
+            startIndex++;
+        }
+
+        while (endIndex > startIndex && char.IsWhiteSpace(text[endIndex - 1]))
+        {
+            endIndex--;
+        }
+
+        return (startIndex, endIndex);
+    }
+
+    private static bool ShouldPrefixEllipsis(string text, int startIndex)
+    {
+        var previousIndex = startIndex - 1;
+        return previousIndex >= 0
+            && !char.IsWhiteSpace(text[previousIndex])
+            && !IsSubtitleBoundary(text[previousIndex]);
+    }
+
+    private static int FindRevisionPageStart(string text, int commonPrefixLength)
+    {
+        var searchIndex = Math.Min(commonPrefixLength, text.Length);
+        while (searchIndex > 0)
+        {
+            if (IsSubtitleBoundary(text[searchIndex - 1])
+                || char.IsWhiteSpace(text[searchIndex - 1]))
+            {
+                var candidate = FindNextContentStart(text, searchIndex);
+                if (candidate < text.Length)
+                {
+                    return candidate;
+                }
+            }
+
+            searchIndex--;
+        }
+
+        return 0;
+    }
+
+    private static int FindNextContentStart(string text, int startIndex)
+    {
+        startIndex = Math.Clamp(startIndex, 0, text.Length);
+        while (startIndex < text.Length && char.IsWhiteSpace(text[startIndex]))
+        {
+            startIndex++;
+        }
+
+        return startIndex;
     }
 
     private static int NormalizeStartIndex(string text, int startIndex)
@@ -178,6 +544,37 @@ internal sealed class SubtitleTextPaginator
         }
 
         return startIndex;
+    }
+
+    private static int NormalizeEndIndex(string text, int startIndex, int endIndex)
+    {
+        endIndex = Math.Clamp(endIndex, startIndex + 1, text.Length);
+        if (endIndex < text.Length && char.IsLowSurrogate(text[endIndex]))
+        {
+            endIndex++;
+        }
+
+        return Math.Min(endIndex, text.Length);
+    }
+
+    private static int GetCommonPrefixLength(string left, string right)
+    {
+        var length = Math.Min(left.Length, right.Length);
+        var index = 0;
+        while (index < length && left[index] == right[index])
+        {
+            index++;
+        }
+
+        if (index > 0
+            && index < left.Length
+            && index < right.Length
+            && char.IsHighSurrogate(left[index - 1]))
+        {
+            index--;
+        }
+
+        return index;
     }
 
     private static bool IsSentenceBoundary(char value)

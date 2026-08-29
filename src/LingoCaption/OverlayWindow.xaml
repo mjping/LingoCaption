@@ -22,50 +22,68 @@
                 Background="Transparent"
                 BorderThickness="0"
                 MouseLeftButtonDown="SubtitlePanel_MouseLeftButtonDown">
-            <StackPanel>
-                <TextBlock x:Name="PrimaryText"
-                           TextAlignment="Center"
-                           TextWrapping="Wrap"
-                           TextTrimming="CharacterEllipsis"
-                           LineStackingStrategy="BlockLineHeight"
-                           MaxHeight="126"
-                           FontSize="34"
-                           FontFamily="Microsoft YaHei UI"
-                           FontWeight="Bold">
-                    <TextBlock.Foreground>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                            <GradientStop Offset="0" Color="#FFFFF7B0" />
-                            <GradientStop Offset="0.55" Color="#FFFFDF57" />
-                            <GradientStop Offset="1" Color="#FFFFB91F" />
-                        </LinearGradientBrush>
-                    </TextBlock.Foreground>
-                    <TextBlock.Effect>
-                        <DropShadowEffect Color="#E6000000"
-                                          BlurRadius="8"
-                                          ShadowDepth="0"
-                                          Opacity="1" />
-                    </TextBlock.Effect>
-                </TextBlock>
-                <TextBlock x:Name="SecondaryText"
-                           TextAlignment="Center"
-                           TextWrapping="Wrap"
-                           TextTrimming="CharacterEllipsis"
-                           LineStackingStrategy="BlockLineHeight"
-                           MaxHeight="48"
-                           FontSize="20"
-                           FontFamily="Microsoft YaHei UI"
-                           FontWeight="SemiBold"
-                           Foreground="#FFF5F7FA"
-                           Margin="0,8,0,0"
-                           Visibility="Collapsed">
-                    <TextBlock.Effect>
-                        <DropShadowEffect Color="#E6000000"
-                                          BlurRadius="7"
-                                          ShadowDepth="0"
-                                          Opacity="1" />
-                    </TextBlock.Effect>
-                </TextBlock>
-            </StackPanel>
+            <Grid>
+                <StackPanel>
+                    <TextBlock x:Name="PrimaryText"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               TextTrimming="CharacterEllipsis"
+                               LineStackingStrategy="BlockLineHeight"
+                               MaxHeight="126"
+                               FontSize="34"
+                               FontFamily="Microsoft YaHei UI"
+                               FontWeight="Bold">
+                        <TextBlock.Foreground>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                <GradientStop Offset="0" Color="#FFFFF7B0" />
+                                <GradientStop Offset="0.55" Color="#FFFFDF57" />
+                                <GradientStop Offset="1" Color="#FFFFB91F" />
+                            </LinearGradientBrush>
+                        </TextBlock.Foreground>
+                        <TextBlock.Effect>
+                            <DropShadowEffect Color="#E6000000"
+                                              BlurRadius="8"
+                                              ShadowDepth="0"
+                                              Opacity="1" />
+                        </TextBlock.Effect>
+                    </TextBlock>
+                    <TextBlock x:Name="SecondaryText"
+                               TextAlignment="Center"
+                               TextWrapping="Wrap"
+                               TextTrimming="CharacterEllipsis"
+                               LineStackingStrategy="BlockLineHeight"
+                               MaxHeight="48"
+                               FontSize="20"
+                               FontFamily="Microsoft YaHei UI"
+                               FontWeight="SemiBold"
+                               Foreground="#FFF5F7FA"
+                               Margin="0,8,0,0"
+                               Visibility="Collapsed">
+                        <TextBlock.Effect>
+                            <DropShadowEffect Color="#E6000000"
+                                              BlurRadius="7"
+                                              ShadowDepth="0"
+                                              Opacity="1" />
+                        </TextBlock.Effect>
+                    </TextBlock>
+                </StackPanel>
+                <Border x:Name="ContinuationBadge"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        Margin="0,7,0,0"
+                        Padding="5,2"
+                        CornerRadius="4"
+                        Background="#80000000"
+                        Opacity="0.82"
+                        IsHitTestVisible="False"
+                        Visibility="Collapsed">
+                    <TextBlock Text="续"
+                               FontFamily="Microsoft YaHei UI"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="#FFF5F7FA" />
+                </Border>
+            </Grid>
         </Border>
     </Grid>
 </Window>

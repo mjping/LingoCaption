@@ -9,6 +9,8 @@ public sealed record TranslationSessionStatistics(
     long SubmittedAudioBytes,
     long DroppedAudioBytes,
     int DroppedAudioFrameCount,
+    long SuppressedSilentAudioBytes,
+    int SuppressedSilentAudioFrameCount,
     int VadSilenceDurationMilliseconds,
     double? AverageFirstResultLatencyMilliseconds,
     double? AverageFinalResultLatencyMilliseconds)
@@ -16,6 +18,8 @@ public sealed record TranslationSessionStatistics(
     private const double PcmBytesPerSecond = 16_000 * 2;
 
     public static TranslationSessionStatistics Empty { get; } = new(
+        0,
+        0,
         0,
         0,
         0,
@@ -38,4 +42,7 @@ public sealed record TranslationSessionStatistics(
 
     public TimeSpan DroppedAudioDuration => TimeSpan.FromSeconds(
         DroppedAudioBytes / PcmBytesPerSecond);
+
+    public TimeSpan SuppressedSilentAudioDuration => TimeSpan.FromSeconds(
+        SuppressedSilentAudioBytes / PcmBytesPerSecond);
 }

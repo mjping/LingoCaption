@@ -7,4 +7,9 @@ public sealed record SubtitleUpdate(
     bool IsFinal,
     DateTimeOffset ReceivedAt,
     string SegmentId,
-    long SegmentSequence);
+    long SegmentSequence,
+    TimeSpan? SpeechDuration = null,
+    int? PrimaryStableTextLength = null,
+    int? SecondaryStableTextLength = null,
+    int? PrimaryPredictedStableTextLength = null,
+    int? SecondaryPredictedStableTextLength = null);
