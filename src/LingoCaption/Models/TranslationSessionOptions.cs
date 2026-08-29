@@ -11,20 +11,30 @@ public sealed record TranslationSessionOptions
         Caption
     }
 
+    public enum VadPreset
+    {
+        Fast,
+        Balanced,
+        Accurate
+    }
+
     public TranslationSessionOptions(
         SessionMode mode,
         string sourceLanguage,
         string? targetLanguage,
-        bool requestSourceText)
+        bool requestSourceText,
+        VadPreset vadPreset = VadPreset.Balanced)
     {
         Mode = mode;
         SourceLanguage = sourceLanguage;
         TargetLanguage = targetLanguage;
         RequestSourceText = requestSourceText;
+        VoiceActivityDetectionPreset = vadPreset;
     }
 
     public SessionMode Mode { get; }
     public string SourceLanguage { get; }
     public string? TargetLanguage { get; }
     public bool RequestSourceText { get; }
+    public VadPreset VoiceActivityDetectionPreset { get; }
 }

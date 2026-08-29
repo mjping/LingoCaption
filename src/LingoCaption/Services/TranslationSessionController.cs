@@ -22,10 +22,12 @@ public sealed class TranslationSessionController : IAsyncDisposable
         _capture.StatusChanged += ForwardStatus;
         _translation.StatusChanged += ForwardStatus;
         _translation.SubtitleUpdated += ForwardSubtitle;
+        _translation.StatisticsUpdated += ForwardStatistics;
     }
 
     public event EventHandler<SubtitleUpdate>? SubtitleUpdated;
     public event EventHandler<string>? StatusChanged;
+    public event EventHandler<TranslationSessionStatistics>? StatisticsUpdated;
 
     public bool IsRunning { get; private set; }
 
@@ -80,6 +82,11 @@ public sealed class TranslationSessionController : IAsyncDisposable
         SubtitleUpdated?.Invoke(this, update);
     }
 
+    private void ForwardStatistics(object? sender, TranslationSessionStatistics statistics)
+    {
+        StatisticsUpdated?.Invoke(this, statistics);
+    }
+
     public async ValueTask DisposeAsync()
     {
         // 先解除事件，确保关闭期间的尾部回调不会再传递给已销毁的 UI。
@@ -87,6 +94,7 @@ public sealed class TranslationSessionController : IAsyncDisposable
         _capture.StatusChanged -= ForwardStatus;
         _translation.StatusChanged -= ForwardStatus;
         _translation.SubtitleUpdated -= ForwardSubtitle;
+        _translation.StatisticsUpdated -= ForwardStatistics;
         await StopAsync();
         await _capture.DisposeAsync();
         await _translation.DisposeAsync();

@@ -55,6 +55,8 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <Grid Grid.Row="0" Margin="0,0,0,20">
@@ -141,7 +143,46 @@
                 </Grid>
             </Border>
 
-            <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,18">
+            <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="300" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
+                        <TextBlock Text="字幕断句" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="控制听到停顿后，多久把当前字幕确认为一句结束。"
+                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap" Margin="0,5,0,0" />
+                        <TextBlock x:Name="VadPresetDescriptionText"
+                                   Text="停顿片刻后确认一句，在速度和完整性之间平衡。不确定时选这个。"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="12"
+                                   TextWrapping="Wrap" Margin="0,7,0,0" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="选择适合的场景" Style="{StaticResource FieldLabelStyle}" />
+                        <ComboBox x:Name="VadPresetBox"
+                                  SelectedValuePath="Preset"
+                                  SelectionChanged="VadPresetBox_SelectionChanged">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="1,2">
+                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding ChoiceSummary}"
+                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                   FontSize="12"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <Border Grid.Row="4" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -175,7 +216,76 @@
                 </Grid>
             </Border>
 
-            <Grid Grid.Row="4">
+            <Border Grid.Row="5" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,18">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="本次会话诊断" Style="{StaticResource SectionTitleStyle}" />
+                            <TextBlock Text="用于判断断句、服务响应和网络传输是否正常"
+                                       Foreground="{StaticResource TextSecondaryBrush}" Margin="0,4,0,0" />
+                        </StackPanel>
+                        <Button x:Name="CopyFinalSubtitlesButton"
+                                Grid.Column="1"
+                                Content="复制最终字幕"
+                                Style="{StaticResource SecondaryButton}"
+                                IsEnabled="False"
+                                Padding="14,7"
+                                Margin="18,0,0,0"
+                                Click="CopyFinalSubtitlesButton_Click" />
+                    </Grid>
+                    <Grid Grid.Row="1" Margin="0,18,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="语音片段" Foreground="{StaticResource TextMutedBrush}" FontSize="12" />
+                            <TextBlock x:Name="SegmentCountText" Text="0" FontSize="18"
+                                       FontWeight="SemiBold" Margin="0,4,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="完整结果" Foreground="{StaticResource TextMutedBrush}" FontSize="12" />
+                            <TextBlock x:Name="CompletionRateText" Text="—" FontSize="18"
+                                       FontWeight="SemiBold" Margin="0,4,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="首条响应" Foreground="{StaticResource TextMutedBrush}" FontSize="12" />
+                            <TextBlock x:Name="FirstResultLatencyText" Text="—" FontSize="18"
+                                       FontWeight="SemiBold" Margin="0,4,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="3">
+                            <TextBlock Text="句末等待" Foreground="{StaticResource TextMutedBrush}" FontSize="12" />
+                            <TextBlock x:Name="FinalResultLatencyText" Text="—" FontSize="18"
+                                       FontWeight="SemiBold" Margin="0,4,0,0" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="4">
+                            <TextBlock Text="丢失音频" Foreground="{StaticResource TextMutedBrush}" FontSize="12" />
+                            <TextBlock x:Name="DroppedAudioText" Text="0 ms" FontSize="18"
+                                       FontWeight="SemiBold" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock x:Name="SessionStatisticsNote"
+                               Grid.Row="2"
+                               Text="完成 0 个，失败 0 个；丢帧 0 帧（0.0%），服务异常 0 次。句末等待为估算值；完整结果不代表文字准确率。"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="12"
+                               TextWrapping="Wrap" />
+                </Grid>
+            </Border>
+
+            <Grid Grid.Row="6">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />

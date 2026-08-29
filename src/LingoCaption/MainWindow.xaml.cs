@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using LingoCaption.Audio;
 using LingoCaption.Models;
@@ -37,9 +38,29 @@ public partial class MainWindow : Window
         new("俄语", "ru")
     ];
 
+    private static readonly IReadOnlyList<VadPresetChoice> VadPresets =
+    [
+        new(
+            TranslationSessionOptions.VadPreset.Balanced,
+            "日常使用（推荐）",
+            "速度与完整性平衡 · 视频、会议",
+            "停顿片刻后确认一句，在速度和完整性之间平衡。不确定时选这个。"),
+        new(
+            TranslationSessionOptions.VadPreset.Fast,
+            "尽快确认一句",
+            "更快，但可能拆句 · 聊天、直播",
+            "较短停顿就确认当前句，最终字幕更快；说话中间稍作停顿时，可能会被拆成两句。适合短句对话和直播。"),
+        new(
+            TranslationSessionOptions.VadPreset.Accurate,
+            "尽量保留长句",
+            "不易拆句，但稍慢 · 课程、演讲",
+            "等待更长停顿再确认，不容易把长句从中间切开；最终字幕会稍晚。适合课程、演讲和语速较慢的内容。")
+    ];
+
     private readonly SettingsService _settingsService = new();
     private readonly TranslationSessionController _controller;
     private readonly string? _configurationError;
+    private readonly SortedDictionary<long, SubtitleUpdate> _finalSubtitleUpdates = [];
     private OverlayWindow? _overlay;
     private bool _isClosing;
 
@@ -66,25 +87,31 @@ public partial class MainWindow : Window
             new AliyunBailianTranslationService(providerOptions));
         _controller.SubtitleUpdated += Controller_SubtitleUpdated;
         _controller.StatusChanged += Controller_StatusChanged;
+        _controller.StatisticsUpdated += Controller_StatisticsUpdated;
     }
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
     {
         SourceLanguageBox.ItemsSource = SourceLanguages;
         TargetLanguageBox.ItemsSource = TargetLanguages;
+        VadPresetBox.ItemsSource = VadPresets;
 
         var settings = _settingsService.Load();
         SourceLanguageBox.SelectedValue = settings.SourceLanguage;
         TargetLanguageBox.SelectedValue = settings.TargetLanguage;
         ShowSourceCheckBox.IsChecked = settings.ShowSourceText;
         FontSizeSlider.Value = settings.SubtitleFontSize;
+        VadPresetBox.SelectedValue = settings.VoiceActivityDetectionPreset;
 
         SourceLanguageBox.SelectedIndex = SourceLanguageBox.SelectedIndex < 0 ? 0 : SourceLanguageBox.SelectedIndex;
         TargetLanguageBox.SelectedIndex = TargetLanguageBox.SelectedIndex < 0 ? 0 : TargetLanguageBox.SelectedIndex;
+        VadPresetBox.SelectedIndex = VadPresetBox.SelectedIndex < 0 ? 0 : VadPresetBox.SelectedIndex;
         TranslationModeButton.IsChecked = settings.Mode == TranslationSessionOptions.SessionMode.Translation;
         CaptionModeButton.IsChecked = settings.Mode == TranslationSessionOptions.SessionMode.Caption;
         ApplyModeToUi();
         ApplyRunningState(isRunning: false);
+        UpdateVadPresetDescription();
+        UpdateStatistics(TranslationSessionStatistics.Empty);
     }
 
     private async void StartButton_Click(object sender, RoutedEventArgs e)
@@ -96,6 +123,10 @@ public partial class MainWindow : Window
             ValidateSettings(settings);
             _settingsService.Save(settings);
 
+            _finalSubtitleUpdates.Clear();
+            CopyFinalSubtitlesButton.IsEnabled = false;
+            UpdateStatistics(TranslationSessionStatistics.Empty);
+
             EnsureOverlay(settings);
             _overlay!.ShowSession();
             await _controller.StartAsync(new TranslationSessionOptions(
@@ -105,7 +136,8 @@ public partial class MainWindow : Window
                     ? settings.TargetLanguage
                     : null,
                 settings.Mode == TranslationSessionOptions.SessionMode.Translation
-                    && settings.ShowSourceText));
+                    && settings.ShowSourceText,
+                settings.VoiceActivityDetectionPreset));
 
             ApplyRunningState(isRunning: true);
         }
@@ -152,10 +184,56 @@ public partial class MainWindow : Window
             FontSizeSlider.Value);
     }
 
+    private void VadPresetBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateVadPresetDescription();
+    }
+
+    private void CopyFinalSubtitlesButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_finalSubtitleUpdates.Count == 0)
+        {
+            return;
+        }
+
+        var blocks = _finalSubtitleUpdates.Values.Select(update =>
+            string.IsNullOrWhiteSpace(update.SecondaryText)
+                ? update.PrimaryText
+                : $"原文：{update.SecondaryText}{Environment.NewLine}译文：{update.PrimaryText}");
+        try
+        {
+            Clipboard.SetText(string.Join($"{Environment.NewLine}{Environment.NewLine}", blocks));
+            SetStatus("本次最终字幕已复制");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                ex.Message,
+                "无法复制字幕",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+    }
+
     private void Controller_SubtitleUpdated(object? sender, SubtitleUpdate update)
     {
         // 捕获和 WebSocket 回调都不保证位于 UI 线程。
-        Dispatcher.BeginInvoke(() => _overlay?.UpdateSubtitle(update));
+        Dispatcher.BeginInvoke(() =>
+        {
+            _overlay?.UpdateSubtitle(update);
+            if (update.IsFinal && !string.IsNullOrWhiteSpace(update.PrimaryText))
+            {
+                _finalSubtitleUpdates[update.SegmentSequence] = update;
+                CopyFinalSubtitlesButton.IsEnabled = true;
+            }
+        });
+    }
+
+    private void Controller_StatisticsUpdated(
+        object? sender,
+        TranslationSessionStatistics statistics)
+    {
+        Dispatcher.BeginInvoke(() => UpdateStatistics(statistics));
     }
 
     private void Controller_StatusChanged(object? sender, string status)
@@ -210,7 +288,8 @@ public partial class MainWindow : Window
                 ?? TranslationSessionOptions.AutoDetectSourceLanguageCode,
             TargetLanguage = TargetLanguageBox.SelectedValue as string ?? "zh",
             ShowSourceText = ShowSourceCheckBox.IsChecked == true,
-            SubtitleFontSize = FontSizeSlider.Value
+            SubtitleFontSize = FontSizeSlider.Value,
+            VoiceActivityDetectionPreset = GetSelectedVadPreset()
         };
     }
 
@@ -236,6 +315,11 @@ public partial class MainWindow : Window
         {
             throw new InvalidOperationException("请选择目标语言。");
         }
+
+        if (!Enum.IsDefined(settings.VoiceActivityDetectionPreset))
+        {
+            throw new InvalidOperationException("请选择有效的断句方式。");
+        }
     }
 
     private TranslationSessionOptions.SessionMode GetSelectedMode()
@@ -243,6 +327,13 @@ public partial class MainWindow : Window
         return CaptionModeButton.IsChecked == true
             ? TranslationSessionOptions.SessionMode.Caption
             : TranslationSessionOptions.SessionMode.Translation;
+    }
+
+    private TranslationSessionOptions.VadPreset GetSelectedVadPreset()
+    {
+        return VadPresetBox.SelectedValue is TranslationSessionOptions.VadPreset preset
+            ? preset
+            : TranslationSessionOptions.VadPreset.Balanced;
     }
 
     private void ApplyModeToUi()
@@ -262,6 +353,7 @@ public partial class MainWindow : Window
             ? "原文默认关闭；开启后会额外请求语音识别输出。"
             : "字幕模式只请求语音识别，不产生翻译输出。";
         StartButton.Content = isTranslation ? "开始翻译" : "开始字幕";
+        UpdateVadPresetDescription();
 
         _overlay?.Configure(
             GetSelectedMode(),
@@ -277,10 +369,61 @@ public partial class MainWindow : Window
         SourceLanguageBox.IsEnabled = protocolOptionsEnabled;
         TargetLanguageBox.IsEnabled = protocolOptionsEnabled;
         ShowSourceCheckBox.IsEnabled = protocolOptionsEnabled;
+        VadPresetBox.IsEnabled = protocolOptionsEnabled;
 
         StartButton.IsEnabled = !isRunning && !isBusy;
         StopButton.IsEnabled = isRunning && !isBusy;
         PreviewButton.IsEnabled = !isBusy;
+    }
+
+    private void UpdateVadPresetDescription()
+    {
+        if (VadPresetDescriptionText is null)
+        {
+            return;
+        }
+
+        VadPresetDescriptionText.Text = VadPresetBox.SelectedItem is VadPresetChoice choice
+            ? choice.Description
+            : "停顿片刻后确认一句，在速度和完整性之间平衡。不确定时选这个。";
+    }
+
+    private void UpdateStatistics(TranslationSessionStatistics statistics)
+    {
+        SegmentCountText.Text = statistics.DetectedSegmentCount.ToString();
+        CompletionRateText.Text = statistics.ResultCompletionRate is double completionRate
+            ? $"{completionRate:P0}"
+            : "—";
+        FirstResultLatencyText.Text = FormatLatency(
+            statistics.AverageFirstResultLatencyMilliseconds);
+
+        double? estimatedFinalLatency = statistics.AverageFinalResultLatencyMilliseconds is double finalLatency
+            ? finalLatency + statistics.VadSilenceDurationMilliseconds
+            : null;
+        FinalResultLatencyText.Text = estimatedFinalLatency is double value
+            ? $"≈ {FormatLatency(value)}"
+            : "—";
+
+        DroppedAudioText.Text = statistics.DroppedAudioBytes == 0
+            ? "0 ms"
+            : FormatLatency(statistics.DroppedAudioDuration.TotalMilliseconds);
+        SessionStatisticsNote.Text =
+            $"完成 {statistics.CompletedSegmentCount} 个，失败 {statistics.FailedSegmentCount} 个；"
+            + $"丢帧 {statistics.DroppedAudioFrameCount} 帧（{statistics.AudioDropRate:P1}），"
+            + $"服务异常 {statistics.ProviderErrorCount} 次。"
+            + "句末等待为估算值；完整结果不代表文字准确率。";
+    }
+
+    private static string FormatLatency(double? milliseconds)
+    {
+        if (milliseconds is null)
+        {
+            return "—";
+        }
+
+        return milliseconds < 1_000
+            ? $"{milliseconds:0} ms"
+            : $"{milliseconds / 1_000:0.0} 秒";
     }
 
     private void SetStatus(string status)
@@ -311,6 +454,7 @@ public partial class MainWindow : Window
             _settingsService.Save(ReadSettingsFromUi());
             _controller.SubtitleUpdated -= Controller_SubtitleUpdated;
             _controller.StatusChanged -= Controller_StatusChanged;
+            _controller.StatisticsUpdated -= Controller_StatisticsUpdated;
             await _controller.DisposeAsync();
             _overlay?.Close();
         }
@@ -319,4 +463,10 @@ public partial class MainWindow : Window
             Close();
         }
     }
+
+    private sealed record VadPresetChoice(
+        TranslationSessionOptions.VadPreset Preset,
+        string DisplayName,
+        string ChoiceSummary,
+        string Description);
 }

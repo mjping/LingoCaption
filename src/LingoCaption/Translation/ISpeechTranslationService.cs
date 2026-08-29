@@ -13,6 +13,9 @@ public interface ISpeechTranslationService : IAsyncDisposable
     /// <summary>发布连接、会话或错误状态。</summary>
     event EventHandler<string>? StatusChanged;
 
+    /// <summary>发布当前会话可直接观测的传输与响应指标快照。</summary>
+    event EventHandler<TranslationSessionStatistics>? StatisticsUpdated;
+
     bool IsRunning { get; }
 
     /// <summary>建立并初始化指定模式和语言的实时字幕会话。</summary>
