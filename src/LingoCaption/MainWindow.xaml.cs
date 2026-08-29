@@ -410,6 +410,7 @@ public partial class MainWindow : Window
         SessionStatisticsNote.Text =
             $"完成 {statistics.CompletedSegmentCount} 个，失败 {statistics.FailedSegmentCount} 个；"
             + $"丢帧 {statistics.DroppedAudioFrameCount} 帧（{statistics.AudioDropRate:P1}），"
+            + $"过滤长静音 {FormatLatency(statistics.SuppressedSilentAudioDuration.TotalMilliseconds)}，"
             + $"服务异常 {statistics.ProviderErrorCount} 次。"
             + "句末等待为估算值；完整结果不代表文字准确率。";
     }

@@ -2,9 +2,11 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using LingoCaption.Models;
 using LingoCaption.Services;
@@ -25,16 +27,44 @@ public partial class OverlayWindow : Window
     private const int PrimaryMaximumLines = 2;
     private const int SecondaryMaximumLines = 1;
     private const double SubtitleLineHeightRatio = 1.2;
-    private static readonly TimeSpan PartialUpdateInterval = TimeSpan.FromMilliseconds(250);
+    private const double ComfortableReadingUnitsPerSecond = 12;
+    private const double MinimumPageDisplaySeconds = 0.55;
+    private const double MaximumPageDisplaySeconds = 1.8;
+    private const double BacklogTargetSeconds = 1.5;
+    private const double MaximumCatchUpReduction = 0.35;
+    private const double ContextTextOpacity = 0.28;
+    private const double MaximumTentativeTailDisplayUnits = 6;
+    private const double PageAdvanceVerticalOffset = 6;
+    private static readonly TimeSpan PartialUpdateInterval = TimeSpan.FromMilliseconds(600);
+    private static readonly TimeSpan PageAdvanceCheckInterval = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan MinimumStablePageHoldDuration =
+        TimeSpan.FromMilliseconds(400);
+    private static readonly TimeSpan PageAdvanceAnimationDuration =
+        TimeSpan.FromMilliseconds(180);
+    private static readonly TimeSpan MinimumFinalSegmentHoldDuration =
+        TimeSpan.FromMilliseconds(350);
+    private static readonly TimeSpan MaximumFinalSegmentHoldDuration =
+        TimeSpan.FromMilliseconds(800);
+    private static readonly TimeSpan MinimumIncompleteSegmentWaitDuration =
+        TimeSpan.FromMilliseconds(700);
+    private static readonly TimeSpan MaximumIncompleteSegmentWaitDuration =
+        TimeSpan.FromSeconds(2);
 
     private readonly DispatcherTimer _clearTimer;
     private readonly DispatcherTimer _partialUpdateTimer;
+    private readonly DispatcherTimer _pageAdvanceTimer;
+    private readonly DispatcherTimer _segmentAdvanceTimer;
     private readonly SubtitleTextPaginator _primaryPaginator = new();
     private readonly SubtitleTextPaginator _secondaryPaginator = new();
+    private readonly SubtitleFlowRateEstimator _flowRateEstimator = new();
+    private readonly SortedDictionary<long, SubtitleUpdate> _queuedSegmentUpdates = [];
     private TranslationSessionOptions.SessionMode _mode =
         TranslationSessionOptions.SessionMode.Translation;
     private bool _showSecondary;
     private SubtitleUpdate? _pendingPartialUpdate;
+    private DateTimeOffset? _lastPartialUpdateAppliedAt;
+    private SubtitlePagePresentation _primaryPresentation = SubtitlePagePresentation.Empty;
+    private SubtitlePagePresentation _secondaryPresentation = SubtitlePagePresentation.Empty;
     private string _latestSegmentId = string.Empty;
     private long _latestSegmentSequence = -1;
     private bool _latestSegmentIsFinal;
@@ -56,7 +86,16 @@ public partial class OverlayWindow : Window
             if (update is not null)
             {
                 ApplySubtitle(update);
+                _lastPartialUpdateAppliedAt = DateTimeOffset.Now;
             }
+        };
+        _pageAdvanceTimer = new DispatcherTimer { Interval = PageAdvanceCheckInterval };
+        _pageAdvanceTimer.Tick += (_, _) => AdvancePendingPages();
+        _segmentAdvanceTimer = new DispatcherTimer();
+        _segmentAdvanceTimer.Tick += (_, _) =>
+        {
+            _segmentAdvanceTimer.Stop();
+            ActivateNextQueuedSegment();
         };
     }
 
@@ -81,7 +120,8 @@ public partial class OverlayWindow : Window
         SecondaryText.MaxHeight = Math.Min(
             SecondaryMaxHeight,
             SecondaryText.LineHeight * SecondaryMaximumLines);
-        SecondaryText.Visibility = _showSecondary && !string.IsNullOrWhiteSpace(SecondaryText.Text)
+        SecondaryText.Visibility = _showSecondary
+            && !string.IsNullOrWhiteSpace(_secondaryPresentation.Text)
             ? Visibility.Visible
             : Visibility.Collapsed;
     }
@@ -95,11 +135,37 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        if (!PrepareSegment(update))
+        _flowRateEstimator.Observe(update);
+
+        if (_latestSegmentSequence < 0)
+        {
+            ActivateSegment(update);
+            return;
+        }
+
+        if (update.SegmentSequence < _latestSegmentSequence)
         {
             return;
         }
 
+        var isActiveSegment = update.SegmentSequence == _latestSegmentSequence
+            && string.Equals(update.SegmentId, _latestSegmentId, StringComparison.Ordinal);
+        if (!isActiveSegment)
+        {
+            QueueFutureSegment(update);
+            return;
+        }
+
+        if (_latestSegmentIsFinal && !update.IsFinal)
+        {
+            return;
+        }
+
+        ApplyActiveSegmentUpdate(update);
+    }
+
+    private void ApplyActiveSegmentUpdate(SubtitleUpdate update)
+    {
         if (update.IsFinal)
         {
             _partialUpdateTimer.Stop();
@@ -108,12 +174,25 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        // 高频局部结果只保留最新快照，降低 TextBlock 重排和视觉跳动。
-        _pendingPartialUpdate = update;
-        if (!_partialUpdateTimer.IsEnabled)
+        var now = DateTimeOffset.Now;
+        if (_lastPartialUpdateAppliedAt is not { } lastAppliedAt
+            || now - lastAppliedAt >= PartialUpdateInterval)
         {
-            _partialUpdateTimer.Start();
+            _partialUpdateTimer.Stop();
+            _pendingPartialUpdate = null;
+            ApplySubtitle(update);
+            _lastPartialUpdateAppliedAt = now;
+            return;
         }
+
+        // 首帧立即显示；高频后续结果按距离上次渲染的剩余时间合并为最新快照。
+        _pendingPartialUpdate = update;
+        var remaining = PartialUpdateInterval - (now - lastAppliedAt);
+        _partialUpdateTimer.Stop();
+        _partialUpdateTimer.Interval = remaining > TimeSpan.Zero
+            ? remaining
+            : TimeSpan.FromMilliseconds(1);
+        _partialUpdateTimer.Start();
     }
 
     public void ClearSubtitle()
@@ -163,20 +242,45 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        PrimaryText.Text = _primaryPaginator.Update(
+        var presentedAt = DateTimeOffset.Now;
+        var primaryStableTextLength = update.PrimaryStableTextLength
+            ?? update.PrimaryText.Length;
+        var primaryPredictedStableTextLength = update.PrimaryPredictedStableTextLength
+            ?? primaryStableTextLength;
+        var primaryMaximumVisibleTextLength = GetTentativePreviewEnd(
             update.PrimaryText,
-            update.ReceivedAt,
+            primaryPredictedStableTextLength);
+        var primaryPresentation = _primaryPaginator.Update(
+            update.PrimaryText,
+            primaryStableTextLength,
+            primaryPredictedStableTextLength,
+            primaryMaximumVisibleTextLength,
+            presentedAt,
             text => FitsAvailableSpace(PrimaryText, text));
-        SecondaryText.Text = _showSecondary
+        PresentText(PrimaryText, primaryPresentation, ref _primaryPresentation);
+
+        var secondaryStableTextLength = update.SecondaryStableTextLength
+            ?? update.SecondaryText.Length;
+        var secondaryPredictedStableTextLength = update.SecondaryPredictedStableTextLength
+            ?? secondaryStableTextLength;
+        var secondaryPresentation = _showSecondary
             ? _secondaryPaginator.Update(
                 update.SecondaryText,
-                update.ReceivedAt,
+                secondaryStableTextLength,
+                secondaryPredictedStableTextLength,
+                GetTentativePreviewEnd(
+                    update.SecondaryText,
+                    secondaryPredictedStableTextLength),
+                presentedAt,
                 text => FitsAvailableSpace(SecondaryText, text))
-            : string.Empty;
-        SecondaryText.Visibility = _showSecondary && !string.IsNullOrWhiteSpace(SecondaryText.Text)
+            : SubtitlePagePresentation.Empty;
+        PresentText(SecondaryText, secondaryPresentation, ref _secondaryPresentation);
+        SecondaryText.Visibility = _showSecondary
+            && !string.IsNullOrWhiteSpace(secondaryPresentation.Text)
             ? Visibility.Visible
             : Visibility.Collapsed;
-        SubtitlePanel.Opacity = update.IsFinal ? 1.0 : 0.86;
+        UpdateContinuationBadge();
+        SubtitlePanel.Opacity = 1.0;
         SubtitlePanel.Visibility = Visibility.Visible;
 
         // 局部结果持续留在屏幕上；最终结果静置一段时间后自动清空。
@@ -184,47 +288,346 @@ public partial class OverlayWindow : Window
         if (update.IsFinal)
         {
             _latestSegmentIsFinal = true;
+        }
+
+        if (HasPendingSubtitlePages())
+        {
+            _segmentAdvanceTimer.Stop();
+            if (!_pageAdvanceTimer.IsEnabled)
+            {
+                _pageAdvanceTimer.Start();
+            }
+
+            return;
+        }
+
+        _pageAdvanceTimer.Stop();
+        if (_latestSegmentIsFinal)
+        {
+            CompleteFinalPresentation();
+        }
+    }
+
+    private void AdvancePendingPages()
+    {
+        var now = DateTimeOffset.Now;
+        var pageDisplayDuration = GetAdaptivePageDisplayDuration(now);
+        if (_primaryPaginator.TryAdvance(
+                now,
+                pageDisplayDuration,
+                MinimumStablePageHoldDuration,
+                text => FitsAvailableSpace(PrimaryText, text),
+                text => FindLastVisualLineStart(PrimaryText, text),
+                out var primaryPresentation))
+        {
+            PresentText(PrimaryText, primaryPresentation, ref _primaryPresentation);
+            AnimatePageAdvance(PrimaryText);
+        }
+
+        if (_showSecondary
+            && _secondaryPaginator.TryAdvance(
+                now,
+                pageDisplayDuration,
+                MinimumStablePageHoldDuration,
+                text => FitsAvailableSpace(SecondaryText, text),
+                findCarryoverStart: null,
+                out var secondaryPresentation))
+        {
+            PresentText(SecondaryText, secondaryPresentation, ref _secondaryPresentation);
+            SecondaryText.Visibility = string.IsNullOrWhiteSpace(secondaryPresentation.Text)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
+            AnimatePageAdvance(SecondaryText);
+        }
+
+        UpdateContinuationBadge();
+
+        if (HasPendingSubtitlePages())
+        {
+            return;
+        }
+
+        _pageAdvanceTimer.Stop();
+        if (_latestSegmentIsFinal)
+        {
+            CompleteFinalPresentation();
+        }
+        else if (_queuedSegmentUpdates.Count > 0)
+        {
+            ScheduleSegmentAdvance(GetIncompleteSegmentWaitDuration(now));
+        }
+    }
+
+    private bool HasPendingSubtitlePages()
+    {
+        return _primaryPaginator.HasPendingText
+            || (_showSecondary && _secondaryPaginator.HasPendingText);
+    }
+
+    private void CompleteFinalPresentation()
+    {
+        if (_queuedSegmentUpdates.Count > 0)
+        {
+            ScheduleSegmentAdvance(GetFinalSegmentHoldDuration(DateTimeOffset.Now));
+        }
+        else
+        {
             _clearTimer.Start();
         }
     }
 
-    private bool PrepareSegment(SubtitleUpdate update)
+    private void QueueFutureSegment(SubtitleUpdate update)
     {
-        if (update.SegmentSequence < _latestSegmentSequence)
+        if (_queuedSegmentUpdates.TryGetValue(update.SegmentSequence, out var queuedUpdate)
+            && queuedUpdate.IsFinal
+            && !update.IsFinal)
         {
-            return false;
+            return;
         }
 
-        var isNewSegment = update.SegmentSequence > _latestSegmentSequence
-            || !string.Equals(update.SegmentId, _latestSegmentId, StringComparison.Ordinal);
-        if (!isNewSegment && _latestSegmentIsFinal && !update.IsFinal)
+        _queuedSegmentUpdates[update.SegmentSequence] = update;
+        _clearTimer.Stop();
+        if (HasPendingSubtitlePages())
         {
-            return false;
+            return;
         }
 
-        if (!isNewSegment)
+        if (_latestSegmentIsFinal && !_segmentAdvanceTimer.IsEnabled)
         {
-            return true;
+            ScheduleSegmentAdvance(GetFinalSegmentHoldDuration(DateTimeOffset.Now));
+        }
+        else if (!_segmentAdvanceTimer.IsEnabled)
+        {
+            ScheduleSegmentAdvance(GetIncompleteSegmentWaitDuration(DateTimeOffset.Now));
+        }
+    }
+
+    private void ActivateNextQueuedSegment()
+    {
+        if (_queuedSegmentUpdates.Count == 0)
+        {
+            if (_latestSegmentIsFinal)
+            {
+                _clearTimer.Start();
+            }
+
+            return;
         }
 
+        var nextSegment = _queuedSegmentUpdates.First();
+        _queuedSegmentUpdates.Remove(nextSegment.Key);
+        ActivateSegment(nextSegment.Value);
+    }
+
+    private void ActivateSegment(SubtitleUpdate update)
+    {
         _latestSegmentSequence = update.SegmentSequence;
         _latestSegmentId = update.SegmentId;
         _latestSegmentIsFinal = false;
         _primaryPaginator.Reset();
         _secondaryPaginator.Reset();
+        _primaryPresentation = SubtitlePagePresentation.Empty;
+        _secondaryPresentation = SubtitlePagePresentation.Empty;
+        ContinuationBadge.Visibility = Visibility.Collapsed;
         _clearTimer.Stop();
         _partialUpdateTimer.Stop();
+        _pageAdvanceTimer.Stop();
+        _segmentAdvanceTimer.Stop();
         _pendingPartialUpdate = null;
-        return true;
+        _lastPartialUpdateAppliedAt = null;
+        ApplyActiveSegmentUpdate(update);
+
+        if (!_latestSegmentIsFinal && _queuedSegmentUpdates.Count > 0)
+        {
+            ScheduleSegmentAdvance(GetIncompleteSegmentWaitDuration(DateTimeOffset.Now));
+        }
+    }
+
+    private TimeSpan GetAdaptivePageDisplayDuration(DateTimeOffset now)
+    {
+        var flowRate = _flowRateEstimator.GetReadingUnitsPerSecond(now);
+        var currentPageUnits = Math.Max(
+            _primaryPaginator.CurrentPageReadingUnitCount,
+            _showSecondary ? _secondaryPaginator.CurrentPageReadingUnitCount : 0);
+        var pendingUnits = Math.Max(
+            _primaryPaginator.PendingReadingUnitCount,
+            _showSecondary ? _secondaryPaginator.PendingReadingUnitCount : 0);
+        var baselineSeconds = currentPageUnits
+            / Math.Max(flowRate, ComfortableReadingUnitsPerSecond);
+        var backlogSeconds = pendingUnits / Math.Max(flowRate, 1);
+        var backlogPressure = Math.Clamp(
+            (backlogSeconds - BacklogTargetSeconds) / 3,
+            0,
+            1);
+        var queuePressure = Math.Clamp(_queuedSegmentUpdates.Count / 3.0, 0, 1);
+        var catchUpPressure = Math.Max(backlogPressure, queuePressure);
+        var adjustedSeconds = baselineSeconds
+            * (1 - (MaximumCatchUpReduction * catchUpPressure));
+
+        return TimeSpan.FromSeconds(Math.Clamp(
+            adjustedSeconds,
+            MinimumPageDisplaySeconds,
+            MaximumPageDisplaySeconds));
+    }
+
+    private TimeSpan GetFinalSegmentHoldDuration(DateTimeOffset now)
+    {
+        return GetAdaptiveSegmentDelay(
+            now,
+            MinimumFinalSegmentHoldDuration,
+            MaximumFinalSegmentHoldDuration);
+    }
+
+    private TimeSpan GetIncompleteSegmentWaitDuration(DateTimeOffset now)
+    {
+        return GetAdaptiveSegmentDelay(
+            now,
+            MinimumIncompleteSegmentWaitDuration,
+            MaximumIncompleteSegmentWaitDuration);
+    }
+
+    private TimeSpan GetAdaptiveSegmentDelay(
+        DateTimeOffset now,
+        TimeSpan minimumDelay,
+        TimeSpan maximumDelay)
+    {
+        var flowRate = _flowRateEstimator.GetReadingUnitsPerSecond(now);
+        var ratePressure = Math.Clamp(
+            (flowRate - ComfortableReadingUnitsPerSecond)
+                / (36 - ComfortableReadingUnitsPerSecond),
+            0,
+            1);
+        var queuePressure = Math.Clamp(_queuedSegmentUpdates.Count / 3.0, 0, 1);
+        var catchUpPressure = Math.Max(ratePressure, queuePressure);
+        var delayMilliseconds = maximumDelay.TotalMilliseconds
+            + ((minimumDelay.TotalMilliseconds - maximumDelay.TotalMilliseconds)
+                * catchUpPressure);
+        return TimeSpan.FromMilliseconds(delayMilliseconds);
+    }
+
+    private void ScheduleSegmentAdvance(TimeSpan delay)
+    {
+        _segmentAdvanceTimer.Stop();
+        _segmentAdvanceTimer.Interval = delay;
+        _segmentAdvanceTimer.Start();
+    }
+
+    private static void PresentText(
+        TextBlock textBlock,
+        SubtitlePagePresentation presentation,
+        ref SubtitlePagePresentation currentPresentation)
+    {
+        var visualContentUnchanged = string.Equals(
+                presentation.Text,
+                currentPresentation.Text,
+                StringComparison.Ordinal)
+            && presentation.ContextTextLength == currentPresentation.ContextTextLength;
+        currentPresentation = presentation;
+        if (visualContentUnchanged)
+        {
+            return;
+        }
+
+        textBlock.Inlines.Clear();
+        if (presentation.Text.Length == 0)
+        {
+            return;
+        }
+
+        var contextTextLength = Math.Clamp(
+            presentation.ContextTextLength,
+            0,
+            presentation.Text.Length);
+        if (contextTextLength > 0)
+        {
+            textBlock.Inlines.Add(new Run(presentation.Text[..contextTextLength])
+            {
+                Foreground = CreateOpacityBrush(textBlock, ContextTextOpacity),
+                FontWeight = FontWeights.Normal
+            });
+            if (contextTextLength < presentation.Text.Length)
+            {
+                textBlock.Inlines.Add(new LineBreak());
+            }
+        }
+
+        if (contextTextLength < presentation.Text.Length)
+        {
+            textBlock.Inlines.Add(new Run(
+                presentation.Text[contextTextLength..]));
+        }
+    }
+
+    private static Brush CreateOpacityBrush(TextBlock textBlock, double opacity)
+    {
+        var brush = textBlock.Foreground.CloneCurrentValue();
+        brush.Opacity = opacity;
+        return brush;
+    }
+
+    private void UpdateContinuationBadge()
+    {
+        ContinuationBadge.Visibility = _primaryPresentation.IsContinuation
+            && !string.IsNullOrWhiteSpace(_primaryPresentation.Text)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private static void AnimatePageAdvance(FrameworkElement element)
+    {
+        if (element.Visibility != Visibility.Visible)
+        {
+            return;
+        }
+
+        var translateTransform = element.RenderTransform as TranslateTransform;
+        if (translateTransform is null)
+        {
+            translateTransform = new TranslateTransform();
+            element.RenderTransform = translateTransform;
+        }
+
+        var easing = new QuadraticEase { EasingMode = EasingMode.EaseOut };
+        translateTransform.BeginAnimation(
+            TranslateTransform.YProperty,
+            new DoubleAnimation
+            {
+                From = PageAdvanceVerticalOffset,
+                To = 0,
+                Duration = PageAdvanceAnimationDuration,
+                EasingFunction = easing,
+                FillBehavior = FillBehavior.Stop
+            });
+    }
+
+    private static void ResetPageAnimation(FrameworkElement element)
+    {
+        element.BeginAnimation(OpacityProperty, null);
+        element.Opacity = 1;
+        if (element.RenderTransform is not TranslateTransform translateTransform)
+        {
+            return;
+        }
+
+        translateTransform.BeginAnimation(TranslateTransform.YProperty, null);
+        translateTransform.Y = 0;
     }
 
     private void ClearSubtitleCore(bool resetSegmentState)
     {
         _clearTimer.Stop();
         _partialUpdateTimer.Stop();
+        _pageAdvanceTimer.Stop();
+        _segmentAdvanceTimer.Stop();
         _pendingPartialUpdate = null;
+        _lastPartialUpdateAppliedAt = null;
         PrimaryText.Text = string.Empty;
         SecondaryText.Text = string.Empty;
+        _primaryPresentation = SubtitlePagePresentation.Empty;
+        _secondaryPresentation = SubtitlePagePresentation.Empty;
+        ResetPageAnimation(PrimaryText);
+        ResetPageAnimation(SecondaryText);
+        ContinuationBadge.Visibility = Visibility.Collapsed;
         SecondaryText.Visibility = Visibility.Collapsed;
         SubtitlePanel.Visibility = Visibility.Collapsed;
 
@@ -233,8 +636,10 @@ public partial class OverlayWindow : Window
             _latestSegmentId = string.Empty;
             _latestSegmentSequence = -1;
             _latestSegmentIsFinal = false;
+            _queuedSegmentUpdates.Clear();
             _primaryPaginator.Reset();
             _secondaryPaginator.Reset();
+            _flowRateEstimator.Reset();
         }
     }
 
@@ -244,6 +649,116 @@ public partial class OverlayWindow : Window
         {
             return true;
         }
+
+        return CreateFormattedText(textBlock, text).Height <= textBlock.MaxHeight + 0.5;
+    }
+
+    private static int GetTentativePreviewEnd(string text, int predictedStableTextLength)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return 0;
+        }
+
+        predictedStableTextLength = Math.Clamp(
+            predictedStableTextLength,
+            0,
+            text.Length);
+        if (predictedStableTextLength >= text.Length)
+        {
+            return text.Length;
+        }
+
+        return SubtitleTextMetrics.FindEndAtDisplayUnitLimit(
+            text,
+            predictedStableTextLength,
+            MaximumTentativeTailDisplayUnits);
+    }
+
+    private static int FindLastVisualLineStart(TextBlock textBlock, string text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return 0;
+        }
+
+        var lineHeight = GetEffectiveLineHeight(textBlock);
+        if (textBlock.MaxHeight + 0.5 < lineHeight * 2)
+        {
+            return text.Length;
+        }
+
+        if (CreateFormattedText(textBlock, text).Height <= lineHeight + 0.5)
+        {
+            return 0;
+        }
+
+        var low = 1;
+        var high = text.Length;
+        var firstLineEnd = 0;
+        while (low <= high)
+        {
+            var middle = low + ((high - low) / 2);
+            var candidateEnd = NormalizeTextEnd(text, middle);
+            var fitsOneLine = CreateFormattedText(textBlock, text[..candidateEnd]).Height
+                <= lineHeight + 0.5;
+            if (fitsOneLine)
+            {
+                firstLineEnd = candidateEnd;
+                low = middle + 1;
+            }
+            else
+            {
+                high = middle - 1;
+            }
+        }
+
+        var lastLineStart = Math.Clamp(firstLineEnd, 0, text.Length);
+        if (lastLineStart > 0
+            && lastLineStart < text.Length
+            && IsLatinWordCharacter(text[lastLineStart - 1])
+            && IsLatinWordCharacter(text[lastLineStart]))
+        {
+            while (lastLineStart > 0
+                && IsLatinWordCharacter(text[lastLineStart - 1]))
+            {
+                lastLineStart--;
+            }
+        }
+
+        while (lastLineStart < text.Length && char.IsWhiteSpace(text[lastLineStart]))
+        {
+            lastLineStart++;
+        }
+
+        return lastLineStart;
+    }
+
+    private static int NormalizeTextEnd(string text, int endIndex)
+    {
+        endIndex = Math.Clamp(endIndex, 1, text.Length);
+        if (endIndex < text.Length && char.IsLowSurrogate(text[endIndex]))
+        {
+            endIndex++;
+        }
+
+        return Math.Min(endIndex, text.Length);
+    }
+
+    private static bool IsLatinWordCharacter(char value)
+    {
+        return value <= '\u024f' && char.IsLetterOrDigit(value);
+    }
+
+    private static double GetEffectiveLineHeight(TextBlock textBlock)
+    {
+        return double.IsNaN(textBlock.LineHeight)
+            ? Math.Ceiling(textBlock.FontSize * SubtitleLineHeightRatio)
+            : textBlock.LineHeight;
+    }
+
+    private static FormattedText CreateFormattedText(TextBlock textBlock, string text)
+    {
 
         var availableWidth = textBlock.ActualWidth;
         if (availableWidth <= 0 || double.IsNaN(availableWidth))
@@ -265,10 +780,10 @@ public partial class OverlayWindow : Window
             VisualTreeHelper.GetDpi(textBlock).PixelsPerDip)
         {
             MaxTextWidth = availableWidth,
-            LineHeight = textBlock.LineHeight
+            LineHeight = GetEffectiveLineHeight(textBlock)
         };
 
-        return formattedText.Height <= textBlock.MaxHeight + 0.5;
+        return formattedText;
     }
 
     public void ShowPreview()
