@@ -47,3 +47,5 @@ dotnet run --project .\src\LingoCaption\LingoCaption.csproj
 - `Services`：会话协调、应用配置与用户偏好持久化
 - `Models`：配置、语言和字幕数据
 - `OverlayWindow`：透明字幕窗口
+
+完整的组件关系、实时数据流和生命周期说明见[项目架构](docs/architecture.md)。

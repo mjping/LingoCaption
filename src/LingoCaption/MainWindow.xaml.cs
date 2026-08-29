@@ -7,10 +7,12 @@ using LingoCaption.Translation;
 
 namespace LingoCaption;
 
+/// <summary>应用的组合入口，负责读取设置、控制翻译会话并更新字幕窗口。</summary>
 public partial class MainWindow : Window
 {
     private static readonly IReadOnlyList<LanguageOption> SourceLanguages =
     [
+        new("自动检测", TranslationSessionOptions.AutoDetectSourceLanguageCode),
         new("英语", "en"),
         new("中文普通话", "zh"),
         new("粤语", "yue"),
@@ -44,6 +46,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
+        // 配置错误延迟到用户启动会话时展示，使主窗口仍可正常打开。
         AliyunBailianOptions providerOptions;
         try
         {
@@ -56,6 +59,7 @@ public partial class MainWindow : Window
             _configurationError = ex.Message;
         }
 
+        // UI 只在组合入口选择具体实现，后续交互全部通过控制器与抽象接口完成。
         _controller = new TranslationSessionController(
             new SystemLoopbackCaptureService(),
             new AliyunBailianTranslationService(providerOptions));
@@ -122,6 +126,7 @@ public partial class MainWindow : Window
 
     private void Controller_SubtitleUpdated(object? sender, SubtitleUpdate update)
     {
+        // 捕获和 WebSocket 回调都不保证位于 UI 线程。
         Dispatcher.Invoke(() => _overlay?.UpdateSubtitle(update));
     }
 
@@ -160,7 +165,8 @@ public partial class MainWindow : Window
     {
         return new AppSettings
         {
-            SourceLanguage = SourceLanguageBox.SelectedValue as string ?? "en",
+            SourceLanguage = SourceLanguageBox.SelectedValue as string
+                ?? TranslationSessionOptions.AutoDetectSourceLanguageCode,
             TargetLanguage = TargetLanguageBox.SelectedValue as string ?? "zh",
             ShowSourceText = ShowSourceCheckBox.IsChecked == true,
             SubtitleFontSize = FontSizeSlider.Value
@@ -197,6 +203,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        // 首次关闭先取消 WPF 默认流程，异步释放完成后再次调用 Close 真正退出。
         e.Cancel = true;
         _isClosing = true;
         IsEnabled = false;

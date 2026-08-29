@@ -4,6 +4,7 @@ using LingoCaption.Models;
 
 namespace LingoCaption.Services;
 
+/// <summary>在当前用户的 LocalAppData 中持久化非敏感的界面与语言偏好。</summary>
 public sealed class SettingsService
 {
     private readonly string _settingsPath;
@@ -45,6 +46,7 @@ public sealed class SettingsService
         }
         catch
         {
+            // 偏好文件损坏不应阻止应用启动，回退到安全的产品默认值。
             return new AppSettings();
         }
     }

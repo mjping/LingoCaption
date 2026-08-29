@@ -1,5 +1,6 @@
 namespace LingoCaption.Models;
 
+/// <summary>建立阿里云百炼实时翻译连接所需的应用级配置。</summary>
 public sealed class AliyunBailianOptions
 {
     public string ApiKey { get; init; } = string.Empty;
@@ -36,6 +37,7 @@ public sealed class AliyunBailianOptions
     {
         Validate();
 
+        // 业务空间与地域共同组成专属 WebSocket 主机名，模型通过查询参数选择。
         var host = $"{WorkspaceId.Trim()}.{Region}.maas.aliyuncs.com";
         if (Uri.CheckHostName(host) == UriHostNameType.Unknown)
         {

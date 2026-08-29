@@ -7,17 +7,26 @@ using LingoCaption.Models;
 
 namespace LingoCaption.Translation;
 
+/// <summary>
+/// 使用阿里云百炼实时 WebSocket 协议，将 PCM 音频转换为流式原文和译文。
+/// </summary>
 public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 {
+    // 有界队列限制网络变慢时的内存占用；写满后优先保持实时性而不是积压旧音频。
     private const int AudioQueueCapacity = 128;
     private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(8);
 
+    // 状态锁保护捕获回调、收包循环和 UI 生命周期操作之间共享的会话引用。
     private readonly object _stateSync = new();
+
+    // 启动与停止必须串行，防止两个 WebSocket 会话交叉创建或释放。
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly AliyunBailianOptions _providerOptions;
 
     private ClientWebSocket? _socket;
+
+    // 捕获回调只负责入队，单独的发送循环负责网络 I/O，避免阻塞音频线程。
     private Channel<byte[]>? _audioChannel;
     private CancellationTokenSource? _sessionCancellation;
     private Task? _sendTask;
@@ -25,6 +34,8 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
     private TaskCompletionSource<bool>? _sessionFinished;
     private bool _isRunning;
     private int _audioBacklogReported;
+
+    // 服务端分开发送识别与翻译事件，此处保存同一语音片段的最新双语快照。
     private string _sourceText = string.Empty;
     private string _translatedText = string.Empty;
     private bool _translationIsFinal;
@@ -52,6 +63,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         TranslationSessionOptions options,
         CancellationToken cancellationToken = default)
     {
+        // 生命周期门内先清理旧会话，使停止后重启与启动失败重试使用同一路径。
         await _lifecycleGate.WaitAsync(cancellationToken);
         try
         {
@@ -65,12 +77,14 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 $"Bearer {_providerOptions.ApiKey.Trim()}");
 
             var sessionCancellation = new CancellationTokenSource();
+            // 异步运行 continuation，避免会话确认逻辑直接占用 WebSocket 收包循环。
             var sessionUpdated = new TaskCompletionSource<bool>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             var sessionFinished = new TaskCompletionSource<bool>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             var audioChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(AudioQueueCapacity)
             {
+                // 发送循环可以等待数据，但 PushAudio 使用 TryWrite，队列满时不会阻塞捕获线程。
                 FullMode = BoundedChannelFullMode.Wait,
                 SingleReader = true,
                 SingleWriter = false
@@ -89,6 +103,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             }
 
             using var connectionTimeout = new CancellationTokenSource(ConnectionTimeout);
+            // 用户取消、会话停止和连接超时中的任一条件都应终止启动过程。
             using var startCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 sessionCancellation.Token,
@@ -100,6 +115,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     _providerOptions.CreateRealtimeEndpoint(),
                     startCancellation.Token);
 
+                // 必须先启动收包循环，才能等待服务端对 session.update 的确认。
                 var receiveTask = ReceiveLoopAsync(
                     socket,
                     sessionUpdated,
@@ -116,6 +132,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     startCancellation.Token);
                 await sessionUpdated.Task.WaitAsync(startCancellation.Token);
 
+                // 会话配置确认后才接受音频，避免服务端按错误格式解析开头数据。
                 var sendTask = SendAudioLoopAsync(
                     socket,
                     audioChannel.Reader,
@@ -174,6 +191,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             channel = _audioChannel;
         }
 
+        // 音频回调不能等待网络；队列满时丢弃当前帧，并且每个会话只提示一次。
         if (channel is not null && !channel.Writer.TryWrite(pcm16Audio)
             && Interlocked.Exchange(ref _audioBacklogReported, 1) == 0)
         {
@@ -203,6 +221,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         Task? receiveTask;
         TaskCompletionSource<bool>? sessionFinished;
 
+        // 锁内只截取引用并停止接收新音频，耗时的网络等待全部在锁外执行。
         lock (_stateSync)
         {
             _isRunning = false;
@@ -220,6 +239,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             return;
         }
 
+        // 完成写端后，发送循环会先排空已经捕获的音频，再发送 session.finish。
         audioChannel?.Writer.TryComplete();
         using var shutdownCancellation = new CancellationTokenSource(ShutdownTimeout);
 
@@ -245,7 +265,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         }
         catch (Exception)
         {
-            // A remote session can close before the graceful shutdown completes.
+            // 远端可能先于本地的优雅关闭流程结束会话，后续 finally 仍会释放资源。
         }
         finally
         {
@@ -259,7 +279,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 }
                 catch (Exception)
                 {
-                    // Expected when a session is canceled or the remote endpoint closes first.
+                    // 会话取消或远端先关闭时，收包任务以异常结束属于预期清理路径。
                 }
             }
 
@@ -275,7 +295,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 }
                 catch (Exception)
                 {
-                    // Disposal below still releases the socket.
+                    // 即使关闭帧发送失败，下方的 Abort/Dispose 仍会释放套接字。
                 }
             }
 
@@ -319,6 +339,19 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
     private static object CreateSessionUpdate(TranslationSessionOptions options)
     {
+        var inputAudioTranscription = new Dictionary<string, string>
+        {
+            ["model"] = "qwen3-asr-flash-realtime"
+        };
+        if (!string.Equals(
+                options.SourceLanguage,
+                TranslationSessionOptions.AutoDetectSourceLanguageCode,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            inputAudioTranscription["language"] = options.SourceLanguage;
+        }
+
+        // 捕获格式、ASR 输入格式和采样率必须同步修改，否则会导致识别速度或音高异常。
         return new
         {
             event_id = CreateEventId(),
@@ -328,11 +361,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 modalities = new[] { "text" },
                 sample_rate = 16_000,
                 input_audio_format = "pcm",
-                input_audio_transcription = new
-                {
-                    model = "qwen3-asr-flash-realtime",
-                    language = options.SourceLanguage
-                },
+                input_audio_transcription = inputAudioTranscription,
                 turn_detection = new
                 {
                     type = "server_vad",
@@ -352,6 +381,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         ChannelReader<byte[]> audioReader,
         CancellationToken cancellationToken)
     {
+        // 阿里云实时协议通过 JSON 文本消息承载 Base64 编码的 PCM 帧。
         await foreach (var audio in audioReader.ReadAllAsync(cancellationToken))
         {
             await SendJsonAsync(
@@ -372,6 +402,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         TaskCompletionSource<bool> sessionFinished,
         CancellationToken cancellationToken)
     {
+        // 池化缓冲区避免长时间会话为每个 WebSocket 分片重复分配接收数组。
         var buffer = ArrayPool<byte>.Shared.Rent(16 * 1024);
         try
         {
@@ -382,6 +413,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 ValueWebSocketReceiveResult result;
                 do
                 {
+                    // 一个 JSON 事件可能横跨多个 WebSocket 分片，必须拼接到 EndOfMessage。
                     result = await socket.ReceiveAsync(
                         buffer.AsMemory(),
                         cancellationToken);
@@ -448,12 +480,14 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 break;
 
             case "input_audio_buffer.speech_started":
+                // 服务端 VAD 检测到新语音段时清除上一段的双语聚合状态。
                 _sourceText = string.Empty;
                 _translatedText = string.Empty;
                 _translationIsFinal = false;
                 break;
 
             case "conversation.item.input_audio_transcription.text":
+                // text 是当前稳定内容，stash 是仍可能被后续事件修订的尾部内容。
                 _sourceText = ReadString(root, "text") + ReadString(root, "stash");
                 PublishSubtitle(_translationIsFinal);
                 break;
@@ -464,6 +498,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 break;
 
             case "response.text.text":
+                // 局部译文立即发布以降低视觉延迟，最终事件会再次覆盖完整文本。
                 _translatedText = ReadString(root, "text") + ReadString(root, "stash");
                 _translationIsFinal = false;
                 PublishSubtitle(isFinal: false);
@@ -495,6 +530,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
     private void PublishSubtitle(bool isFinal)
     {
+        // 原文和译文事件到达顺序不固定，因此每次发布当前可用的完整快照。
         if (string.IsNullOrWhiteSpace(_sourceText)
             && string.IsNullOrWhiteSpace(_translatedText))
         {

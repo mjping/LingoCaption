@@ -2,8 +2,10 @@ using NAudio.Wave;
 
 namespace LingoCaption.Audio;
 
+/// <summary>通过 WASAPI 回环捕获 Windows 正在播放的系统音频。</summary>
 public sealed class SystemLoopbackCaptureService : IAudioCaptureService
 {
+    // NAudio 回调与 UI 操作可能并发发生，捕获器状态统一由此锁保护。
     private readonly object _sync = new();
     private WasapiRecorder? _recorder;
 
@@ -23,6 +25,7 @@ public sealed class SystemLoopbackCaptureService : IAudioCaptureService
                 return Task.CompletedTask;
             }
 
+            // 云端实时翻译接口要求 16 kHz、16-bit、单声道 PCM。
             _recorder = new WasapiRecorderBuilder()
                 .WithLoopbackCapture()
                 .WithFormat(new WaveFormat(16_000, 16, 1))
@@ -30,6 +33,7 @@ public sealed class SystemLoopbackCaptureService : IAudioCaptureService
 
             _recorder.DataAvailable += (buffer, _, _, qpcPosition) =>
             {
+                // 此回调不在 WPF UI 线程；复制数据以脱离 NAudio 缓冲区的生命周期。
                 if (!IsRunning || buffer.IsEmpty)
                 {
                     return;
@@ -62,6 +66,7 @@ public sealed class SystemLoopbackCaptureService : IAudioCaptureService
         WasapiRecorder? recorder;
         lock (_sync)
         {
+            // 先从共享状态移除捕获器，防止并发停止重复释放同一原生资源。
             recorder = _recorder;
             _recorder = null;
             IsRunning = false;
