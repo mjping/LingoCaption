@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using LingoCaption.Models;
@@ -9,9 +10,8 @@ namespace LingoCaption;
 /// <summary>显示流式主字幕和可选辅助字幕的透明置顶窗口。</summary>
 public partial class OverlayWindow : Window
 {
-    // 扩展窗口样式使字幕不抢焦点、不出现在任务切换列表中，并允许鼠标穿透。
+    // 扩展窗口样式使字幕不抢焦点，并且不出现在任务切换列表中。
     private const int GwlExStyle = -20;
-    private const int WsExTransparent = 0x00000020;
     private const int WsExToolWindow = 0x00000080;
     private const int WsExNoActivate = 0x08000000;
 
@@ -94,13 +94,21 @@ public partial class OverlayWindow : Window
         Left = workArea.Left + (workArea.Width - ActualWidth) / 2;
         Top = workArea.Bottom - ActualHeight - 48;
 
-        // WPF 没有公开鼠标穿透和禁止激活的完整组合，因此在句柄创建后设置 Win32 样式。
+        // WPF 没有公开禁止激活的完整窗口样式组合，因此在句柄创建后设置 Win32 样式。
         var handle = new WindowInteropHelper(this).Handle;
         var currentStyle = GetWindowLongPtr(handle, GwlExStyle).ToInt64();
         SetWindowLongPtr(
             handle,
             GwlExStyle,
-            new IntPtr(currentStyle | WsExTransparent | WsExNoActivate | WsExToolWindow));
+            new IntPtr(currentStyle | WsExNoActivate | WsExToolWindow));
+    }
+
+    private void SubtitlePanel_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed)
+        {
+            DragMove();
+        }
     }
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
