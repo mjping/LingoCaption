@@ -42,7 +42,8 @@ public sealed class SettingsService
                 SourceLanguage = stored.SourceLanguage,
                 TargetLanguage = stored.TargetLanguage,
                 ShowSourceText = stored.ShowSourceText,
-                SubtitleFontSize = stored.SubtitleFontSize
+                SubtitleFontSize = stored.SubtitleFontSize,
+                VoiceActivityDetectionPreset = ParseVadPreset(stored.VadPreset)
             };
         }
         catch
@@ -64,7 +65,8 @@ public sealed class SettingsService
             SourceLanguage = settings.SourceLanguage,
             TargetLanguage = settings.TargetLanguage,
             ShowSourceText = settings.ShowSourceText,
-            SubtitleFontSize = settings.SubtitleFontSize
+            SubtitleFontSize = settings.SubtitleFontSize,
+            VadPreset = settings.VoiceActivityDetectionPreset.ToString()
         };
 
         File.WriteAllText(_settingsPath, JsonSerializer.Serialize(stored, _jsonOptions));
@@ -78,6 +80,17 @@ public sealed class SettingsService
             : TranslationSessionOptions.SessionMode.Translation;
     }
 
+    private static TranslationSessionOptions.VadPreset ParseVadPreset(string? value)
+    {
+        return Enum.TryParse(
+                   value,
+                   ignoreCase: true,
+                   out TranslationSessionOptions.VadPreset preset)
+               && Enum.IsDefined(preset)
+            ? preset
+            : TranslationSessionOptions.VadPreset.Balanced;
+    }
+
     private sealed class StoredSettings
     {
         public string Mode { get; set; } = nameof(TranslationSessionOptions.SessionMode.Translation);
@@ -85,5 +98,6 @@ public sealed class SettingsService
         public string TargetLanguage { get; set; } = "zh";
         public bool ShowSourceText { get; set; }
         public double SubtitleFontSize { get; set; } = 34;
+        public string VadPreset { get; set; } = nameof(TranslationSessionOptions.VadPreset.Balanced);
     }
 }

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.IO;
 using System.Net.WebSockets;
 using System.Text.Json;
@@ -15,14 +16,14 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
     // 有界队列限制网络变慢时的内存占用；写满后优先保持实时性而不是积压旧音频。
     private const int AudioQueueCapacity = 128;
     private const int MaxRetainedSubtitleSegments = 12;
-    private const int TranslationSilenceDurationMs = 700;
-    private const int CaptionSilenceDurationMs = 450;
+    private const int DropStatisticsPublishIntervalMs = 1_000;
     private const string AsrRealtimeModel = "qwen3-asr-flash-realtime";
     private static readonly TimeSpan ConnectionTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(8);
 
     // 状态锁保护捕获回调、收包循环和 UI 生命周期操作之间共享的会话引用。
     private readonly object _stateSync = new();
+    private readonly object _statisticsSync = new();
 
     // 启动与停止必须串行，防止两个 WebSocket 会话交叉创建或释放。
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
@@ -46,8 +47,24 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _translationItemSegments =
         new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _responseSegments =
+        new(StringComparer.Ordinal);
     private readonly Queue<string> _subtitleSegmentOrder = new();
     private long _nextSubtitleSegmentSequence;
+
+    private long _submittedAudioBytes;
+    private long _droppedAudioBytes;
+    private int _droppedAudioFrameCount;
+    private int _detectedSegmentCount;
+    private int _completedSegmentCount;
+    private int _failedSegmentCount;
+    private int _providerErrorCount;
+    private int _vadSilenceDurationMilliseconds;
+    private double _totalFirstResultLatencyMilliseconds;
+    private int _firstResultLatencySampleCount;
+    private double _totalFinalResultLatencyMilliseconds;
+    private int _finalResultLatencySampleCount;
+    private long _lastDropStatisticsPublishedTimestamp;
 
     public AliyunBailianTranslationService(AliyunBailianOptions providerOptions)
     {
@@ -56,6 +73,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
     public event EventHandler<SubtitleUpdate>? SubtitleUpdated;
     public event EventHandler<string>? StatusChanged;
+    public event EventHandler<TranslationSessionStatistics>? StatisticsUpdated;
 
     public bool IsRunning
     {
@@ -82,6 +100,8 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 ? AsrRealtimeModel
                 : _providerOptions.Model;
             _providerOptions.Validate(sessionModel);
+            var vadSilenceDurationMilliseconds = GetVadSilenceDurationMilliseconds(options);
+            ResetStatistics(vadSilenceDurationMilliseconds);
 
             var socket = new ClientWebSocket();
             socket.Options.SetRequestHeader(
@@ -114,6 +134,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 ResetSubtitleState();
                 _audioBacklogReported = 0;
             }
+            PublishStatistics();
 
             using var connectionTimeout = new CancellationTokenSource(ConnectionTimeout);
             // 用户取消、会话停止和连接超时中的任一条件都应终止启动过程。
@@ -204,9 +225,18 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             channel = _audioChannel;
         }
 
+        Interlocked.Add(ref _submittedAudioBytes, pcm16Audio.Length);
+
         // 音频回调不能等待网络；队列满时丢弃当前帧，并且每个会话只提示一次。
-        if (channel is not null && !channel.Writer.TryWrite(pcm16Audio)
-            && Interlocked.Exchange(ref _audioBacklogReported, 1) == 0)
+        if (channel is null || channel.Writer.TryWrite(pcm16Audio))
+        {
+            return;
+        }
+
+        Interlocked.Add(ref _droppedAudioBytes, pcm16Audio.Length);
+        Interlocked.Increment(ref _droppedAudioFrameCount);
+        TryPublishDropStatistics();
+        if (Interlocked.Exchange(ref _audioBacklogReported, 1) == 0)
         {
             StatusChanged?.Invoke(this, "字幕网络发送较慢，已丢弃部分音频以保持实时性");
         }
@@ -296,6 +326,9 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 }
             }
 
+            FinalizePendingSegments();
+            PublishStatistics();
+
             if (socket.State == WebSocketState.Open)
             {
                 using var closeCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -353,6 +386,11 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         {
             throw new ArgumentException("请选择目标语言。", nameof(options));
         }
+
+        if (!Enum.IsDefined(options.VoiceActivityDetectionPreset))
+        {
+            throw new ArgumentException("断句速度设置无效。", nameof(options));
+        }
     }
 
     private static object CreateSessionUpdate(TranslationSessionOptions options)
@@ -378,10 +416,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         {
             type = "server_vad",
             threshold = 0.2,
-            // 多人对话优先及时断句；翻译仍保留比纯字幕更长的上下文。
-            silence_duration_ms = options.Mode == TranslationSessionOptions.SessionMode.Translation
-                ? TranslationSilenceDurationMs
-                : CaptionSilenceDurationMs
+            silence_duration_ms = GetVadSilenceDurationMilliseconds(options)
         };
 
         // 捕获格式、ASR 输入格式和采样率必须同步修改，否则会导致识别速度或音高异常。
@@ -418,6 +453,28 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     language = options.TargetLanguage
                 }
             }
+        };
+    }
+
+    private static int GetVadSilenceDurationMilliseconds(TranslationSessionOptions options)
+    {
+        return (options.Mode, options.VoiceActivityDetectionPreset) switch
+        {
+            (TranslationSessionOptions.SessionMode.Translation,
+                TranslationSessionOptions.VadPreset.Fast) => 600,
+            (TranslationSessionOptions.SessionMode.Translation,
+                TranslationSessionOptions.VadPreset.Balanced) => 1_000,
+            (TranslationSessionOptions.SessionMode.Translation,
+                TranslationSessionOptions.VadPreset.Accurate) => 1_500,
+            (TranslationSessionOptions.SessionMode.Caption,
+                TranslationSessionOptions.VadPreset.Fast) => 300,
+            (TranslationSessionOptions.SessionMode.Caption,
+                TranslationSessionOptions.VadPreset.Balanced) => 450,
+            (TranslationSessionOptions.SessionMode.Caption,
+                TranslationSessionOptions.VadPreset.Accurate) => 800,
+            _ => throw new ArgumentOutOfRangeException(
+                nameof(options),
+                "断句速度设置无效。")
         };
     }
 
@@ -494,6 +551,12 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 _isRunning = false;
             }
 
+            lock (_statisticsSync)
+            {
+                _providerErrorCount++;
+            }
+            FinalizePendingSegments();
+            PublishStatistics();
             StatusChanged?.Invoke(this, "阿里云百炼连接已中断");
         }
         finally
@@ -521,6 +584,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 break;
 
             case "session.finished":
+                FinalizePendingSegments();
                 sessionFinished.TrySetResult(true);
                 break;
 
@@ -549,6 +613,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 {
                     partialTranscriptionSegment.PrimaryText = stableTranscription;
                     partialTranscriptionSegment.PrimaryIsFinal = false;
+                    RecordFirstResultLatency(partialTranscriptionSegment, stableTranscription);
                     PublishSubtitle(partialTranscriptionSegment);
                 }
                 else if (_requestSourceText)
@@ -571,6 +636,13 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 {
                     completedTranscriptionSegment.PrimaryText = completedTranscription;
                     completedTranscriptionSegment.PrimaryIsFinal = true;
+                    RecordFirstResultLatency(completedTranscriptionSegment, completedTranscription);
+                    RecordFinalResultLatency(completedTranscriptionSegment);
+                    SetSegmentOutcome(
+                        completedTranscriptionSegment,
+                        string.IsNullOrWhiteSpace(completedTranscription)
+                            ? SegmentOutcome.Failed
+                            : SegmentOutcome.Completed);
                     PublishSubtitle(completedTranscriptionSegment);
                 }
                 else if (_requestSourceText)
@@ -596,6 +668,10 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 // 实时性要求低于稳定性，因此不展示可能被后续事件修订的 stash。
                 partialTranslationSegment.PrimaryText = ReadString(root, "text");
                 partialTranslationSegment.PrimaryIsFinal = false;
+                RegisterResponseSegment(root, partialTranslationSegment);
+                RecordFirstResultLatency(
+                    partialTranslationSegment,
+                    partialTranslationSegment.PrimaryText);
                 PublishSubtitle(partialTranslationSegment);
                 break;
 
@@ -613,10 +689,20 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
                 completedTranslationSegment.PrimaryText = ReadString(root, "text");
                 completedTranslationSegment.PrimaryIsFinal = true;
+                RegisterResponseSegment(root, completedTranslationSegment);
+                RecordFirstResultLatency(
+                    completedTranslationSegment,
+                    completedTranslationSegment.PrimaryText);
+                RecordFinalResultLatency(completedTranslationSegment);
                 PublishSubtitle(completedTranslationSegment);
                 break;
 
+            case "response.done":
+                HandleResponseDone(root);
+                break;
+
             case "conversation.item.input_audio_transcription.failed":
+                HandleTranscriptionFailure(root);
                 StatusChanged?.Invoke(this, "当前语音片段识别失败");
                 break;
 
@@ -629,6 +715,11 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     string.IsNullOrWhiteSpace(message)
                         ? "阿里云百炼返回未知错误。"
                         : $"阿里云百炼请求失败：{message}");
+                lock (_statisticsSync)
+                {
+                    _providerErrorCount++;
+                }
+                PublishStatistics();
                 sessionUpdated.TrySetException(exception);
                 StatusChanged?.Invoke(this, exception.Message);
                 break;
@@ -643,7 +734,19 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             return;
         }
 
-        GetOrCreateSubtitleSegment(inputItemId);
+        var segment = GetOrCreateSubtitleSegment(inputItemId);
+        if (segment.SpeechStarted)
+        {
+            return;
+        }
+
+        segment.SpeechStarted = true;
+        segment.SpeechStartedTimestamp = Stopwatch.GetTimestamp();
+        lock (_statisticsSync)
+        {
+            _detectedSegmentCount++;
+        }
+        PublishStatistics();
     }
 
     private void MarkSubtitleSegmentStopped(JsonElement root)
@@ -652,6 +755,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         if (_subtitleSegments.TryGetValue(inputItemId, out var segment))
         {
             segment.SpeechStopped = true;
+            segment.SpeechStoppedTimestamp = Stopwatch.GetTimestamp();
         }
     }
 
@@ -712,6 +816,166 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             : null;
     }
 
+    private void RegisterResponseSegment(JsonElement root, SubtitleSegmentState segment)
+    {
+        var responseId = ReadString(root, "response_id");
+        if (!string.IsNullOrWhiteSpace(responseId))
+        {
+            _responseSegments[responseId] = segment.Id;
+        }
+    }
+
+    private void HandleResponseDone(JsonElement root)
+    {
+        if (_sessionMode != TranslationSessionOptions.SessionMode.Translation
+            || !root.TryGetProperty("response", out var response))
+        {
+            return;
+        }
+
+        var responseId = ReadString(response, "id");
+        string? segmentId = null;
+        if (!string.IsNullOrWhiteSpace(responseId))
+        {
+            _responseSegments.TryGetValue(responseId, out segmentId);
+        }
+
+        if (segmentId is null
+            && response.TryGetProperty("output", out var output)
+            && output.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in output.EnumerateArray())
+            {
+                var translationItemId = ReadString(item, "id");
+                if (_translationItemSegments.TryGetValue(translationItemId, out segmentId))
+                {
+                    break;
+                }
+            }
+        }
+
+        if (segmentId is null
+            || !_subtitleSegments.TryGetValue(segmentId, out var segment))
+        {
+            return;
+        }
+
+        var responseCompleted = string.Equals(
+            ReadString(response, "status"),
+            "completed",
+            StringComparison.Ordinal);
+        var resultCompleted = responseCompleted
+            && segment.PrimaryIsFinal
+            && !string.IsNullOrWhiteSpace(segment.PrimaryText);
+        SetSegmentOutcome(
+            segment,
+            resultCompleted ? SegmentOutcome.Completed : SegmentOutcome.Failed);
+        if (!resultCompleted)
+        {
+            StatusChanged?.Invoke(this, "当前翻译片段未完整完成");
+        }
+    }
+
+    private void HandleTranscriptionFailure(JsonElement root)
+    {
+        var segment = GetInputSubtitleSegment(root);
+        if (segment is null)
+        {
+            return;
+        }
+
+        if (_sessionMode == TranslationSessionOptions.SessionMode.Caption)
+        {
+            SetSegmentOutcome(segment, SegmentOutcome.Failed);
+            return;
+        }
+
+        if (_requestSourceText)
+        {
+            // 原文失败不应阻止已经完成的译文进入最终显示状态。
+            segment.SecondaryIsFinal = true;
+            PublishSubtitle(segment);
+        }
+    }
+
+    private void RecordFirstResultLatency(SubtitleSegmentState segment, string text)
+    {
+        if (segment.FirstResultLatencyRecorded
+            || segment.SpeechStartedTimestamp == 0
+            || string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        segment.FirstResultLatencyRecorded = true;
+        var elapsed = Stopwatch.GetElapsedTime(segment.SpeechStartedTimestamp).TotalMilliseconds;
+        lock (_statisticsSync)
+        {
+            _totalFirstResultLatencyMilliseconds += elapsed;
+            _firstResultLatencySampleCount++;
+        }
+        PublishStatistics();
+    }
+
+    private void RecordFinalResultLatency(SubtitleSegmentState segment)
+    {
+        if (segment.FinalResultLatencyRecorded || segment.SpeechStoppedTimestamp == 0)
+        {
+            return;
+        }
+
+        segment.FinalResultLatencyRecorded = true;
+        var elapsed = Stopwatch.GetElapsedTime(segment.SpeechStoppedTimestamp).TotalMilliseconds;
+        lock (_statisticsSync)
+        {
+            _totalFinalResultLatencyMilliseconds += elapsed;
+            _finalResultLatencySampleCount++;
+        }
+        PublishStatistics();
+    }
+
+    private void SetSegmentOutcome(SubtitleSegmentState segment, SegmentOutcome outcome)
+    {
+        if (segment.Outcome == outcome)
+        {
+            return;
+        }
+
+        lock (_statisticsSync)
+        {
+            if (segment.Outcome == SegmentOutcome.Completed)
+            {
+                _completedSegmentCount--;
+            }
+            else if (segment.Outcome == SegmentOutcome.Failed)
+            {
+                _failedSegmentCount--;
+            }
+
+            segment.Outcome = outcome;
+            if (outcome == SegmentOutcome.Completed)
+            {
+                _completedSegmentCount++;
+            }
+            else if (outcome == SegmentOutcome.Failed)
+            {
+                _failedSegmentCount++;
+            }
+        }
+        PublishStatistics();
+    }
+
+    private void FinalizePendingSegments()
+    {
+        foreach (var segment in _subtitleSegments.Values
+                     .Where(segment => segment.SpeechStarted
+                                       && segment.Outcome == SegmentOutcome.Pending)
+                     .ToArray())
+        {
+            SetSegmentOutcome(segment, SegmentOutcome.Failed);
+        }
+    }
+
     private SubtitleSegmentState GetOrCreateSubtitleSegment(string segmentId)
     {
         if (_subtitleSegments.TryGetValue(segmentId, out var existingSegment))
@@ -741,6 +1005,17 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                          .ToArray())
             {
                 _translationItemSegments.Remove(translationItemId);
+            }
+
+            foreach (var responseId in _responseSegments
+                         .Where(entry => string.Equals(
+                             entry.Value,
+                             expiredSegmentId,
+                             StringComparison.Ordinal))
+                         .Select(entry => entry.Key)
+                         .ToArray())
+            {
+                _responseSegments.Remove(responseId);
             }
         }
     }
@@ -786,6 +1061,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
     {
         _subtitleSegments.Clear();
         _translationItemSegments.Clear();
+        _responseSegments.Clear();
         _subtitleSegmentOrder.Clear();
         _nextSubtitleSegmentSequence = 0;
     }
@@ -804,10 +1080,91 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         public string SecondaryText { get; set; } = string.Empty;
         public bool PrimaryIsFinal { get; set; }
         public bool SecondaryIsFinal { get; set; }
+        public bool SpeechStarted { get; set; }
         public bool SpeechStopped { get; set; }
+        public long SpeechStartedTimestamp { get; set; }
+        public long SpeechStoppedTimestamp { get; set; }
+        public bool FirstResultLatencyRecorded { get; set; }
+        public bool FinalResultLatencyRecorded { get; set; }
+        public SegmentOutcome Outcome { get; set; }
         public string LastPublishedPrimaryText { get; set; } = string.Empty;
         public string LastPublishedSecondaryText { get; set; } = string.Empty;
         public bool LastPublishedIsFinal { get; set; }
+    }
+
+    private enum SegmentOutcome
+    {
+        Pending,
+        Completed,
+        Failed
+    }
+
+    private void ResetStatistics(int vadSilenceDurationMilliseconds)
+    {
+        Interlocked.Exchange(ref _submittedAudioBytes, 0);
+        Interlocked.Exchange(ref _droppedAudioBytes, 0);
+        Interlocked.Exchange(ref _droppedAudioFrameCount, 0);
+        lock (_statisticsSync)
+        {
+            _detectedSegmentCount = 0;
+            _completedSegmentCount = 0;
+            _failedSegmentCount = 0;
+            _providerErrorCount = 0;
+            _vadSilenceDurationMilliseconds = vadSilenceDurationMilliseconds;
+            _totalFirstResultLatencyMilliseconds = 0;
+            _firstResultLatencySampleCount = 0;
+            _totalFinalResultLatencyMilliseconds = 0;
+            _finalResultLatencySampleCount = 0;
+            _lastDropStatisticsPublishedTimestamp = 0;
+        }
+    }
+
+    private TranslationSessionStatistics CreateStatisticsSnapshot()
+    {
+        lock (_statisticsSync)
+        {
+            return new TranslationSessionStatistics(
+                _detectedSegmentCount,
+                _completedSegmentCount,
+                _failedSegmentCount,
+                _providerErrorCount,
+                Interlocked.Read(ref _submittedAudioBytes),
+                Interlocked.Read(ref _droppedAudioBytes),
+                Volatile.Read(ref _droppedAudioFrameCount),
+                _vadSilenceDurationMilliseconds,
+                _firstResultLatencySampleCount == 0
+                    ? null
+                    : _totalFirstResultLatencyMilliseconds / _firstResultLatencySampleCount,
+                _finalResultLatencySampleCount == 0
+                    ? null
+                    : _totalFinalResultLatencyMilliseconds / _finalResultLatencySampleCount);
+        }
+    }
+
+    private void PublishStatistics()
+    {
+        StatisticsUpdated?.Invoke(this, CreateStatisticsSnapshot());
+    }
+
+    private void TryPublishDropStatistics()
+    {
+        var now = Stopwatch.GetTimestamp();
+        var shouldPublish = false;
+        lock (_statisticsSync)
+        {
+            if (_lastDropStatisticsPublishedTimestamp == 0
+                || Stopwatch.GetElapsedTime(_lastDropStatisticsPublishedTimestamp, now)
+                    >= TimeSpan.FromMilliseconds(DropStatisticsPublishIntervalMs))
+            {
+                _lastDropStatisticsPublishedTimestamp = now;
+                shouldPublish = true;
+            }
+        }
+
+        if (shouldPublish)
+        {
+            PublishStatistics();
+        }
     }
 
     private string SanitizeProviderMessage(string message)
