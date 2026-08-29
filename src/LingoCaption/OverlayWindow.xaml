@@ -17,12 +17,10 @@
         <Border x:Name="SubtitlePanel"
                 VerticalAlignment="Bottom"
                 Visibility="Collapsed"
-                Padding="26,18"
-                CornerRadius="16"
+                Padding="26,10"
                 Cursor="SizeAll"
-                Background="#D910131A"
-                BorderBrush="#663E4A60"
-                BorderThickness="1"
+                Background="Transparent"
+                BorderThickness="0"
                 MouseLeftButtonDown="SubtitlePanel_MouseLeftButtonDown">
             <StackPanel>
                 <TextBlock x:Name="PrimaryText"
@@ -32,10 +30,20 @@
                            LineStackingStrategy="BlockLineHeight"
                            MaxHeight="126"
                            FontSize="34"
-                           FontWeight="SemiBold"
-                           Foreground="White">
+                           FontFamily="Microsoft YaHei UI"
+                           FontWeight="Bold">
+                    <TextBlock.Foreground>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Offset="0" Color="#FFFFF7B0" />
+                            <GradientStop Offset="0.55" Color="#FFFFDF57" />
+                            <GradientStop Offset="1" Color="#FFFFB91F" />
+                        </LinearGradientBrush>
+                    </TextBlock.Foreground>
                     <TextBlock.Effect>
-                        <DropShadowEffect BlurRadius="6" ShadowDepth="1" Opacity="0.9" />
+                        <DropShadowEffect Color="#E6000000"
+                                          BlurRadius="8"
+                                          ShadowDepth="0"
+                                          Opacity="1" />
                     </TextBlock.Effect>
                 </TextBlock>
                 <TextBlock x:Name="SecondaryText"
@@ -45,9 +53,18 @@
                            LineStackingStrategy="BlockLineHeight"
                            MaxHeight="48"
                            FontSize="20"
-                           Foreground="#C4CAD7"
+                           FontFamily="Microsoft YaHei UI"
+                           FontWeight="SemiBold"
+                           Foreground="#FFF5F7FA"
                            Margin="0,8,0,0"
-                           Visibility="Collapsed" />
+                           Visibility="Collapsed">
+                    <TextBlock.Effect>
+                        <DropShadowEffect Color="#E6000000"
+                                          BlurRadius="7"
+                                          ShadowDepth="0"
+                                          Opacity="1" />
+                    </TextBlock.Effect>
+                </TextBlock>
             </StackPanel>
         </Border>
     </Grid>
