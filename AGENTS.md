@@ -16,6 +16,7 @@ This is a Windows-only application. Do not assume that build or runtime behavior
 - `Models`: settings, options, and subtitle data contracts.
 - `MainWindow.xaml*`: configuration and session controls.
 - `OverlayWindow.xaml*`: caption display and native window behavior.
+- `tests/LingoCaption.Tests`: deterministic unit, protocol, reconnect, and WPF smoke tests.
 
 Keep these boundaries intact. New translation providers should implement `ISpeechTranslationService`; new capture backends should implement `IAudioCaptureService`. Coordinate them through `TranslationSessionController` instead of coupling providers directly to the UI.
 
@@ -26,10 +27,11 @@ Run commands from the repository root in PowerShell.
 ```powershell
 dotnet restore .\LingoCaption.sln
 dotnet build .\LingoCaption.sln --no-restore
+dotnet test .\LingoCaption.sln --no-build
 dotnet run --project .\src\LingoCaption\LingoCaption.csproj
 ```
 
-Restore again after changing package references. The repository currently has no automated test project; do not report `dotnet test` coverage unless tests have been added and run.
+Restore again after changing package references. Automated tests live in `tests/LingoCaption.Tests`; report test results only after running them.
 
 ## Implementation conventions
 
@@ -52,7 +54,7 @@ Do not claim that a long-lived API key embedded in a distributed desktop applica
 
 For every code or XAML change:
 
-1. Build the solution and resolve all warnings and errors introduced by the change.
+1. Build the solution, run the automated tests, and resolve all warnings, errors, and test failures introduced by the change.
 2. For UI changes, launch the app and check the main window and overlay at common display scaling values when an interactive Windows session is available.
 3. For capture or translation changes, manually verify start, live partial captions, final captions, stop, restart, and app shutdown. An Alibaba Cloud Model Studio API key, workspace ID, and actual system playback are required for this end-to-end check.
 4. Confirm failure paths do not leak resources or expose the provider key in UI messages, logs, exceptions, or committed files.

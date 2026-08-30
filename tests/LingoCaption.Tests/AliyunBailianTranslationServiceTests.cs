@@ -1,0 +1,257 @@
+using System.Collections.Concurrent;
+using System.Net.WebSockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using LingoCaption.Models;
+using LingoCaption.Translation;
+
+namespace LingoCaption.Tests;
+
+public sealed class AliyunBailianTranslationServiceTests
+{
+    [Fact]
+    public async Task TranslationProtocol_CorrelatesStreamingEventsAndCompletesSegment()
+    {
+        var connection = new FakeRealtimeWebSocketConnection();
+        var factory = new FakeRealtimeWebSocketConnectionFactory(connection);
+        await using var service = new AliyunBailianTranslationService(
+            CreateProviderOptions(),
+            factory);
+        var finalSubtitle = new TaskCompletionSource<SubtitleUpdate>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var completedStatistics = new TaskCompletionSource<TranslationSessionStatistics>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        service.SubtitleUpdated += (_, update) =>
+        {
+            if (update.IsFinal)
+            {
+                finalSubtitle.TrySetResult(update);
+            }
+        };
+        service.StatisticsUpdated += (_, statistics) =>
+        {
+            if (statistics.CompletedSegmentCount == 1)
+            {
+                completedStatistics.TrySetResult(statistics);
+            }
+        };
+
+        await service.StartAsync(new TranslationSessionOptions(
+            TranslationSessionOptions.SessionMode.Translation,
+            sourceLanguage: "en",
+            targetLanguage: "zh",
+            requestSourceText: false));
+
+        connection.EnqueueJson("""
+            {"type":"input_audio_buffer.speech_started","item_id":"input-1"}
+            """);
+        connection.EnqueueJson("""
+            {"type":"conversation.item.created","item":{"id":"input-1","role":"user"}}
+            """);
+        connection.EnqueueJson("""
+            {"type":"conversation.item.created","previous_item_id":"input-1","item":{"id":"output-1","role":"assistant"}}
+            """);
+        connection.EnqueueJson("""
+            {"type":"response.text.text","item_id":"output-1","response_id":"response-1","text":"你","stash":"好"}
+            """);
+        connection.EnqueueJson("""
+            {"type":"response.text.done","item_id":"output-1","response_id":"response-1","text":"你好"}
+            """);
+        connection.EnqueueJson("""
+            {"type":"response.done","response":{"id":"response-1","status":"completed","output":[{"id":"output-1"}]}}
+            """);
+
+        var subtitle = await finalSubtitle.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var statistics = await completedStatistics.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal("你好", subtitle.PrimaryText);
+        Assert.Equal("input-1", subtitle.SegmentId);
+        Assert.Equal(1, statistics.DetectedSegmentCount);
+        Assert.Equal(1, statistics.CompletedSegmentCount);
+
+        service.PushAudio([1, 0, 2, 0]);
+        await WaitUntilAsync(
+            () => connection.SentEventTypes.Contains("input_audio_buffer.append"),
+            TimeSpan.FromSeconds(2));
+
+        using var sessionUpdate = JsonDocument.Parse(
+            connection.SentMessages.First(message => ReadEventType(message) == "session.update"));
+        Assert.Equal(
+            16_000,
+            sessionUpdate.RootElement.GetProperty("session").GetProperty("sample_rate").GetInt32());
+        Assert.Equal(
+            JsonValueKind.Null,
+            sessionUpdate.RootElement
+                .GetProperty("session")
+                .GetProperty("input_audio_transcription")
+                .GetProperty("model")
+                .ValueKind);
+
+        await service.StopAsync();
+        Assert.Contains("session.finish", connection.SentEventTypes);
+    }
+
+    [Fact]
+    public async Task UnexpectedClose_RaisesStructuredInterruptionAndStopsProviderState()
+    {
+        var connection = new FakeRealtimeWebSocketConnection();
+        await using var service = new AliyunBailianTranslationService(
+            CreateProviderOptions(),
+            new FakeRealtimeWebSocketConnectionFactory(connection));
+        var interruption = new TaskCompletionSource<TranslationSessionInterruptedEventArgs>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        service.SessionInterrupted += (_, args) => interruption.TrySetResult(args);
+
+        await service.StartAsync(new TranslationSessionOptions(
+            TranslationSessionOptions.SessionMode.Caption,
+            sourceLanguage: "zh",
+            targetLanguage: null,
+            requestSourceText: false));
+
+        connection.EnqueueClose();
+        var args = await interruption.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Contains("远端关闭", args.Message, StringComparison.Ordinal);
+        Assert.False(service.IsRunning);
+        await service.StopAsync();
+    }
+
+    private static AliyunBailianOptions CreateProviderOptions()
+    {
+        return new AliyunBailianOptions
+        {
+            ApiKey = "test-key",
+            WorkspaceId = "test-workspace",
+            Region = "cn-beijing",
+            Model = "test-translation-model"
+        };
+    }
+
+    private static string ReadEventType(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.GetProperty("type").GetString() ?? string.Empty;
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        using var cancellation = new CancellationTokenSource(timeout);
+        while (!condition())
+        {
+            await Task.Delay(10, cancellation.Token);
+        }
+    }
+
+    private sealed class FakeRealtimeWebSocketConnectionFactory(
+        FakeRealtimeWebSocketConnection connection) : IRealtimeWebSocketConnectionFactory
+    {
+        public IRealtimeWebSocketConnection Create(
+            string apiKey,
+            TimeSpan keepAliveInterval,
+            TimeSpan keepAliveTimeout)
+        {
+            return connection;
+        }
+    }
+
+    private sealed class FakeRealtimeWebSocketConnection : IRealtimeWebSocketConnection
+    {
+        private readonly object _stateSync = new();
+        private readonly Channel<RealtimeWebSocketMessage> _incoming =
+            Channel.CreateUnbounded<RealtimeWebSocketMessage>();
+        private readonly ConcurrentQueue<string> _sentMessages = new();
+        private WebSocketState _state = WebSocketState.None;
+
+        public WebSocketState State
+        {
+            get
+            {
+                lock (_stateSync)
+                {
+                    return _state;
+                }
+            }
+        }
+
+        public IReadOnlyList<string> SentMessages => _sentMessages.ToArray();
+
+        public IReadOnlyList<string> SentEventTypes =>
+            _sentMessages.Select(ReadEventType).ToArray();
+
+        public Task ConnectAsync(Uri endpoint, CancellationToken cancellationToken)
+        {
+            SetState(WebSocketState.Open);
+            return Task.CompletedTask;
+        }
+
+        public ValueTask SendTextAsync(
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var json = Encoding.UTF8.GetString(payload.Span);
+            _sentMessages.Enqueue(json);
+            switch (ReadEventType(json))
+            {
+                case "session.update":
+                    EnqueueJson("{\"type\":\"session.updated\"}");
+                    break;
+
+                case "session.finish":
+                    EnqueueJson("{\"type\":\"session.finished\"}");
+                    break;
+            }
+
+            return ValueTask.CompletedTask;
+        }
+
+        public Task<RealtimeWebSocketMessage> ReceiveAsync(CancellationToken cancellationToken)
+        {
+            return _incoming.Reader.ReadAsync(cancellationToken).AsTask();
+        }
+
+        public Task CloseOutputAsync(
+            WebSocketCloseStatus closeStatus,
+            string statusDescription,
+            CancellationToken cancellationToken)
+        {
+            SetState(WebSocketState.CloseSent);
+            return Task.CompletedTask;
+        }
+
+        public void Abort()
+        {
+            SetState(WebSocketState.Aborted);
+            _incoming.Writer.TryComplete();
+        }
+
+        public void Dispose()
+        {
+            SetState(WebSocketState.Closed);
+            _incoming.Writer.TryComplete();
+        }
+
+        public void EnqueueJson(string json)
+        {
+            _incoming.Writer.TryWrite(new RealtimeWebSocketMessage(
+                WebSocketMessageType.Text,
+                Encoding.UTF8.GetBytes(json)));
+        }
+
+        public void EnqueueClose()
+        {
+            SetState(WebSocketState.CloseReceived);
+            _incoming.Writer.TryWrite(new RealtimeWebSocketMessage(
+                WebSocketMessageType.Close,
+                ReadOnlyMemory<byte>.Empty));
+        }
+
+        private void SetState(WebSocketState state)
+        {
+            lock (_stateSync)
+            {
+                _state = state;
+            }
+        }
+    }
+}
