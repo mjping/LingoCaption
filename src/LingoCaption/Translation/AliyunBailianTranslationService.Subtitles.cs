@@ -36,6 +36,7 @@ public sealed partial class AliyunBailianTranslationService
         {
             segment.SpeechStopped = true;
             segment.SpeechStoppedTimestamp = Stopwatch.GetTimestamp();
+            PublishSubtitle(segment);
         }
     }
 
@@ -430,6 +431,7 @@ public sealed partial class AliyunBailianTranslationService
                 segment.LastPublishedSecondaryText,
                 StringComparison.Ordinal)
             && isFinal == segment.LastPublishedIsFinal
+            && segment.SpeechStopped == segment.LastPublishedSpeechStopped
             && primaryStableTextLength == segment.LastPublishedPrimaryStableTextLength
             && secondaryStableTextLength == segment.LastPublishedSecondaryStableTextLength
             && primaryPredictedStableTextLength
@@ -443,6 +445,7 @@ public sealed partial class AliyunBailianTranslationService
         segment.LastPublishedPrimaryText = primaryText;
         segment.LastPublishedSecondaryText = secondaryText;
         segment.LastPublishedIsFinal = isFinal;
+        segment.LastPublishedSpeechStopped = segment.SpeechStopped;
         segment.LastPublishedPrimaryStableTextLength = primaryStableTextLength;
         segment.LastPublishedSecondaryStableTextLength = secondaryStableTextLength;
         segment.LastPublishedPrimaryPredictedStableTextLength =
@@ -462,7 +465,8 @@ public sealed partial class AliyunBailianTranslationService
                 primaryStableTextLength,
                 secondaryStableTextLength,
                 primaryPredictedStableTextLength,
-                secondaryPredictedStableTextLength));
+                secondaryPredictedStableTextLength,
+                SpeechStopped: segment.SpeechStopped));
     }
 
     private static int GetPublishedStableTextLength(string text, int stableTextLength)

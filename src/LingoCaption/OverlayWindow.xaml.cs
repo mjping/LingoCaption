@@ -31,6 +31,8 @@ public partial class OverlayWindow : Window
     private const double ContextTextOpacity = 0.28;
     private const double MaximumTentativeTailDisplayUnits = 8;
     private const double PageAdvanceVerticalOffset = 6;
+    private const int ReliableSegmentStableTextLength = 4;
+    private const int MaximumQueuedSegmentsBeforeCatchUp = 3;
     private static readonly Brush TentativeTextForeground = Brushes.DarkGray;
     private static readonly TimeSpan PartialUpdateInterval = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan PageAdvanceCheckInterval = TimeSpan.FromMilliseconds(100);
@@ -38,14 +40,10 @@ public partial class OverlayWindow : Window
         TimeSpan.FromMilliseconds(400);
     private static readonly TimeSpan PageAdvanceAnimationDuration =
         TimeSpan.FromMilliseconds(180);
-    private static readonly TimeSpan MinimumFinalSegmentHoldDuration =
-        TimeSpan.FromMilliseconds(350);
-    private static readonly TimeSpan MaximumFinalSegmentHoldDuration =
-        TimeSpan.FromMilliseconds(800);
     private static readonly TimeSpan MinimumIncompleteSegmentWaitDuration =
-        TimeSpan.FromMilliseconds(700);
+        TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan MaximumIncompleteSegmentWaitDuration =
-        TimeSpan.FromSeconds(2);
+        TimeSpan.FromMilliseconds(500);
 
     private readonly DispatcherTimer _clearTimer;
     private readonly DispatcherTimer _partialUpdateTimer;
@@ -67,6 +65,7 @@ public partial class OverlayWindow : Window
     private string _latestSegmentId = string.Empty;
     private long _latestSegmentSequence = -1;
     private bool _latestSegmentIsFinal;
+    private bool _latestSegmentSpeechStopped;
 
     public OverlayWindow()
     {
@@ -96,7 +95,7 @@ public partial class OverlayWindow : Window
         _segmentAdvanceTimer.Tick += (_, _) =>
         {
             _segmentAdvanceTimer.Stop();
-            ActivateNextQueuedSegment();
+            ActivateNewestQueuedSegment();
         };
     }
 

@@ -35,7 +35,13 @@
                 </Border>
             </Grid>
 
-            <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+            <Border x:Name="VideoDropTarget" Grid.Row="1"
+                    Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14"
+                    AllowDrop="True"
+                    PreviewDragEnter="VideoDropTarget_PreviewDragEnter"
+                    PreviewDragOver="VideoDropTarget_PreviewDragOver"
+                    PreviewDragLeave="VideoDropTarget_PreviewDragLeave"
+                    PreviewDrop="VideoDropTarget_PreviewDrop">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -55,19 +61,56 @@
                                        TextWrapping="Wrap" Margin="0,5,0,0" />
                         </StackPanel>
                         <Button x:Name="SelectVideoButton" Grid.Column="1"
-                                Content="选择视频" Style="{StaticResource SecondaryButton}"
+                                Content="浏览视频" Style="{StaticResource SecondaryButton}"
                                 Margin="18,0,0,0" Click="SelectVideoButton_Click" />
                     </Grid>
-                    <Border Grid.Row="1" Background="#F7F8FA" CornerRadius="8"
-                            Padding="13,11" Margin="0,16,0,0">
-                        <StackPanel>
-                            <TextBlock x:Name="SelectedFileText" Text="尚未选择视频"
-                                       FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                            <TextBlock x:Name="OutputPathText" Text=""
-                                       Foreground="{StaticResource TextMutedBrush}" FontSize="12"
-                                       TextTrimming="CharacterEllipsis" Margin="0,4,0,0" />
-                        </StackPanel>
-                    </Border>
+                    <Grid Grid.Row="1" MinHeight="142" Margin="0,16,0,0">
+                        <Rectangle Fill="#F8F9FF" Stroke="#7F90EF" StrokeThickness="2"
+                                   StrokeDashArray="6,4" RadiusX="10" RadiusY="10"
+                                   IsHitTestVisible="False" />
+                        <Grid Margin="24,20">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Border Width="54" Height="54" CornerRadius="27"
+                                    Background="{StaticResource PrimarySoftBrush}"
+                                    VerticalAlignment="Center">
+                                <TextBlock Text="↓" FontSize="31" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PrimaryBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Margin="0,-4,0,0" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="18,0,18,0"
+                                        VerticalAlignment="Center">
+                                <TextBlock Text="将视频文件拖到这里"
+                                           FontSize="17" FontWeight="SemiBold"
+                                           Foreground="{StaticResource PrimaryBrush}" />
+                                <TextBlock Text="松开后仅选择文件；点击“开始总结”才会上传音轨"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           FontSize="12" Margin="0,4,0,0" />
+                                <Border Background="White" BorderBrush="#DDE3F5"
+                                        BorderThickness="1" CornerRadius="6"
+                                        Padding="10,7" Margin="0,11,0,0">
+                                    <StackPanel>
+                                        <TextBlock x:Name="SelectedFileText" Text="尚未选择视频"
+                                                   FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock x:Name="OutputPathText" Text=""
+                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                   FontSize="12" TextTrimming="CharacterEllipsis"
+                                                   Margin="0,3,0,0" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                            <Border Grid.Column="2" Background="#E7EBFF" CornerRadius="11"
+                                    Padding="10,4" VerticalAlignment="Top">
+                                <TextBlock Text="可拖拽" Foreground="{StaticResource PrimaryBrush}"
+                                           FontSize="12" FontWeight="SemiBold" />
+                            </Border>
+                        </Grid>
+                    </Grid>
                     <Grid Grid.Row="2" Margin="0,14,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -93,6 +136,20 @@
                                Text="处理时仅提取并上传音轨到阿里云百炼临时存储，不上传画面。取消本地任务后，已提交的云端转写可能继续运行至临时文件过期。"
                                Foreground="{StaticResource TextMutedBrush}" FontSize="12"
                                TextWrapping="Wrap" Margin="0,12,0,0" />
+                    <Border x:Name="DropHintBorder" Grid.RowSpan="4" Panel.ZIndex="10"
+                            Visibility="Collapsed" IsHitTestVisible="False"
+                            Background="#F2F6FF" BorderBrush="{StaticResource PrimaryBrush}"
+                            BorderThickness="2" CornerRadius="10">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center"
+                                    Margin="24">
+                            <TextBlock Text="拖放视频" FontSize="18" FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" />
+                            <TextBlock x:Name="DropHintText" Text="松开以选择该视频"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       TextAlignment="Center" TextWrapping="Wrap"
+                                       Margin="0,6,0,0" />
+                        </StackPanel>
+                    </Border>
                 </Grid>
             </Border>
 

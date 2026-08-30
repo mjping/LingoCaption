@@ -1,8 +1,12 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.IO;
+using System.Text;
 using System.Text.Json;
 using LingoCaption.Models;
 
@@ -20,11 +24,17 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
     private readonly HttpClient _httpClient;
     private readonly TimeSpan _pollInterval;
     private readonly TimeSpan _uploadRetryDelay;
+    private readonly bool _useWindowsCurlUpload;
 
     public AliyunBatchSpeechTranscriptionService(
         AliyunVideoSummaryOptions options,
         HttpClient httpClient)
-        : this(options, httpClient, DefaultPollInterval, DefaultUploadRetryDelay)
+        : this(
+            options,
+            httpClient,
+            DefaultPollInterval,
+            DefaultUploadRetryDelay,
+            useWindowsCurlUpload: true)
     {
     }
 
@@ -32,7 +42,12 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         AliyunVideoSummaryOptions options,
         HttpClient httpClient,
         TimeSpan pollInterval)
-        : this(options, httpClient, pollInterval, DefaultUploadRetryDelay)
+        : this(
+            options,
+            httpClient,
+            pollInterval,
+            DefaultUploadRetryDelay,
+            useWindowsCurlUpload: false)
     {
     }
 
@@ -41,11 +56,27 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         HttpClient httpClient,
         TimeSpan pollInterval,
         TimeSpan uploadRetryDelay)
+        : this(
+            options,
+            httpClient,
+            pollInterval,
+            uploadRetryDelay,
+            useWindowsCurlUpload: false)
+    {
+    }
+
+    private AliyunBatchSpeechTranscriptionService(
+        AliyunVideoSummaryOptions options,
+        HttpClient httpClient,
+        TimeSpan pollInterval,
+        TimeSpan uploadRetryDelay,
+        bool useWindowsCurlUpload)
     {
         _options = options;
         _httpClient = httpClient;
         _pollInterval = pollInterval;
         _uploadRetryDelay = uploadRetryDelay;
+        _useWindowsCurlUpload = useWindowsCurlUpload;
     }
 
     public async Task<IReadOnlyList<TranscriptSegment>> TranscribeAsync(
@@ -107,21 +138,26 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
             }
 
             var extension = Path.GetExtension(file.Name);
-            var objectName = $"{Path.GetFileNameWithoutExtension(file.Name)}-{Guid.NewGuid():N}{extension}";
+            var objectName = $"lingocaption-{Guid.NewGuid():N}{extension}";
             var key = $"{policy.UploadDirectory.TrimEnd('/')}/{objectName}";
-            using var content = CreateUploadContent(file, policy, key, objectName, progress);
-            using var uploadRequest = new HttpRequestMessage(HttpMethod.Post, policy.UploadHost)
-            {
-                Content = content
-            };
-
-            HttpResponseMessage uploadResponse;
+            UploadAttemptResult uploadResult;
             try
             {
-                uploadResponse = await _httpClient.SendAsync(
-                    uploadRequest,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    cancellationToken);
+                uploadResult = _useWindowsCurlUpload
+                    ? await UploadWithWindowsCurlAsync(
+                        file,
+                        policy,
+                        key,
+                        objectName,
+                        progress,
+                        cancellationToken)
+                    : await UploadWithHttpClientAsync(
+                        file,
+                        policy,
+                        key,
+                        objectName,
+                        progress,
+                        cancellationToken);
             }
             catch (HttpRequestException ex) when (attempt < MaximumUploadAttempts)
             {
@@ -133,30 +169,244 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
                 throw CreateUploadTransportException(file, ex);
             }
 
-            using (uploadResponse)
+            if (uploadResult.IsSuccess)
             {
-                if (uploadResponse.IsSuccessStatusCode)
-                {
-                    return $"oss://{key}";
-                }
-
-                var detail = await ReadProviderErrorDetailAsync(uploadResponse, cancellationToken);
-                if (attempt < MaximumUploadAttempts
-                    && IsRetryableUploadFailure(uploadResponse.StatusCode, detail))
-                {
-                    continue;
-                }
-
-                var prefix = attempt > 1
-                    ? $"上传临时音频失败（已自动重试 {attempt - 1} 次）"
-                    : "上传临时音频失败";
-                throw CreateProviderException(prefix, uploadResponse.StatusCode, detail);
+                return $"oss://{key}";
             }
+
+            if (attempt < MaximumUploadAttempts
+                && IsRetryableUploadFailure(uploadResult.StatusCode, uploadResult.Detail))
+            {
+                continue;
+            }
+
+            var prefix = attempt > 1
+                ? $"上传临时音频失败（已自动重试 {attempt - 1} 次）"
+                : "上传临时音频失败";
+            throw CreateProviderException(prefix, uploadResult.StatusCode, uploadResult.Detail);
         }
 
         throw CreateUploadTransportException(
             file,
             lastTransportError ?? new HttpRequestException("上传连接意外中断。"));
+    }
+
+    private async Task<UploadAttemptResult> UploadWithHttpClientAsync(
+        FileInfo file,
+        UploadPolicy policy,
+        string key,
+        string objectName,
+        IProgress<double?>? progress,
+        CancellationToken cancellationToken)
+    {
+        using var content = CreateUploadContent(file, policy, key, objectName, progress);
+        using var uploadRequest = new HttpRequestMessage(HttpMethod.Post, policy.UploadHost)
+        {
+            Content = content,
+            Version = HttpVersion.Version11,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact
+        };
+        uploadRequest.Headers.ExpectContinue = true;
+        using var uploadResponse = await _httpClient.SendAsync(
+            uploadRequest,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+        var detail = uploadResponse.IsSuccessStatusCode
+            ? string.Empty
+            : await ReadProviderErrorDetailAsync(uploadResponse, cancellationToken);
+        return new UploadAttemptResult(
+            uploadResponse.IsSuccessStatusCode,
+            uploadResponse.StatusCode,
+            detail);
+    }
+
+    private async Task<UploadAttemptResult> UploadWithWindowsCurlAsync(
+        FileInfo file,
+        UploadPolicy policy,
+        string key,
+        string objectName,
+        IProgress<double?>? progress,
+        CancellationToken cancellationToken)
+    {
+        var curlPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "curl.exe");
+        if (!File.Exists(curlPath))
+        {
+            throw new HttpRequestException("系统未找到 Windows curl.exe，无法上传临时音频。");
+        }
+
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = curlPath,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        startInfo.ArgumentList.Add("--config");
+        startInfo.ArgumentList.Add("-");
+
+        using var process = new Process { StartInfo = startInfo };
+        try
+        {
+            if (!process.Start())
+            {
+                throw new HttpRequestException("无法启动 Windows curl.exe。");
+            }
+        }
+        catch (Exception ex) when (ex is not HttpRequestException)
+        {
+            throw new HttpRequestException("无法启动 Windows curl.exe。", ex);
+        }
+
+        using var cancellationRegistration = cancellationToken.Register(
+            static state =>
+            {
+                try
+                {
+                    ((Process)state!).Kill(entireProcessTree: true);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+                {
+                }
+            },
+            process);
+        var standardOutputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var standardErrorTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        try
+        {
+            var configuration = BuildCurlConfiguration(file, policy, key, objectName);
+            await process.StandardInput.WriteAsync(configuration.AsMemory(), cancellationToken);
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(cancellationToken);
+            var standardOutput = await standardOutputTask;
+            var standardError = await standardErrorTask;
+            var (statusCode, responseBody) = ParseCurlOutput(standardOutput);
+
+            if (process.ExitCode != 0)
+            {
+                var detail = string.IsNullOrWhiteSpace(standardError)
+                    ? $"Windows curl.exe 退出代码 {process.ExitCode}。"
+                    : SanitizeUploadDetail(standardError, policy, key);
+                throw new HttpRequestException(detail);
+            }
+
+            if (statusCode is null)
+            {
+                throw new HttpRequestException("Windows curl.exe 未返回有效的 HTTP 状态码。");
+            }
+
+            return new UploadAttemptResult(
+                (int)statusCode is >= 200 and <= 299,
+                statusCode.Value,
+                SanitizeUploadDetail(responseBody, policy, key));
+        }
+        catch (OperationCanceledException)
+        {
+            TryKillProcess(process);
+            throw;
+        }
+        catch
+        {
+            TryKillProcess(process);
+            throw;
+        }
+    }
+
+    private static string BuildCurlConfiguration(
+        FileInfo file,
+        UploadPolicy policy,
+        string key,
+        string objectName)
+    {
+        const string statusMarker = "__LINGOCAPTION_HTTP_STATUS__:";
+        var builder = new StringBuilder();
+        AppendCurlOption(builder, "url", policy.UploadHost.AbsoluteUri);
+        AppendCurlFlag(builder, "location");
+        AppendCurlFlag(builder, "silent");
+        AppendCurlFlag(builder, "show-error");
+        AppendCurlOption(builder, "request", "POST");
+        AppendCurlOption(builder, "output", "-");
+        AppendCurlOption(builder, "write-out", $"\\n{statusMarker}%{{http_code}}");
+        AppendCurlOption(builder, "connect-timeout", "30");
+        AppendCurlOption(builder, "form-string", $"OSSAccessKeyId={policy.OssAccessKeyId}");
+        AppendCurlOption(builder, "form-string", $"Signature={policy.Signature}");
+        AppendCurlOption(builder, "form-string", $"policy={policy.Policy}");
+        AppendCurlOption(builder, "form-string", $"x-oss-object-acl={policy.ObjectAcl}");
+        AppendCurlOption(builder, "form-string", $"x-oss-forbid-overwrite={policy.ForbidOverwrite}");
+        AppendCurlOption(builder, "form-string", $"key={key}");
+        AppendCurlOption(builder, "form-string", "success_action_status=200");
+        AppendCurlOption(
+            builder,
+            "form",
+            $"file=@\"{file.FullName}\";type=audio/mp4;filename=\"{objectName}\"");
+        return builder.ToString();
+    }
+
+    private static void AppendCurlFlag(StringBuilder builder, string name)
+    {
+        builder.Append(name).AppendLine();
+    }
+
+    private static void AppendCurlOption(StringBuilder builder, string name, string value)
+    {
+        builder.Append(name)
+            .Append(" = \"")
+            .Append(EscapeCurlConfigurationValue(value))
+            .AppendLine("\"");
+    }
+
+    internal static string EscapeCurlConfigurationValue(string value)
+    {
+        return value.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("\r", "\\r", StringComparison.Ordinal)
+            .Replace("\n", "\\n", StringComparison.Ordinal);
+    }
+
+    internal static (HttpStatusCode? StatusCode, string Body) ParseCurlOutput(string output)
+    {
+        const string statusMarker = "__LINGOCAPTION_HTTP_STATUS__:";
+        var markerIndex = output.LastIndexOf(statusMarker, StringComparison.Ordinal);
+        if (markerIndex < 0)
+        {
+            return (null, output.Trim());
+        }
+
+        var statusText = output[(markerIndex + statusMarker.Length)..].Trim();
+        var body = output[..markerIndex].TrimEnd('\r', '\n');
+        return int.TryParse(statusText, NumberStyles.None, CultureInfo.InvariantCulture, out var status)
+            ? ((HttpStatusCode)status, body)
+            : (null, body);
+    }
+
+    private static void TryKillProcess(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+        {
+        }
+    }
+
+    private string SanitizeUploadDetail(string value, UploadPolicy policy, string key)
+    {
+        return Sanitize(value)
+            .Replace(policy.OssAccessKeyId, "***", StringComparison.Ordinal)
+            .Replace(policy.Signature, "***", StringComparison.Ordinal)
+            .Replace(policy.Policy, "***", StringComparison.Ordinal)
+            .Replace(key, "***", StringComparison.Ordinal)
+            .Trim();
     }
 
     private async Task<UploadPolicy> GetUploadPolicyAsync(CancellationToken cancellationToken)
@@ -555,6 +805,11 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         string ObjectAcl,
         string ForbidOverwrite,
         long MaximumFileSizeBytes);
+
+    private sealed record UploadAttemptResult(
+        bool IsSuccess,
+        HttpStatusCode StatusCode,
+        string Detail);
 
     private sealed class ProgressFileContent(
         string path,

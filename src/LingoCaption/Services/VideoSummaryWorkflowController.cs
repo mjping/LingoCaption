@@ -165,7 +165,7 @@ public sealed class VideoSummaryWorkflowController : IAsyncDisposable
                         uploadFraction);
                 }
             });
-            PublishProgress(VideoSummaryStage.Uploading, "正在上传临时音频…", 0);
+            PublishProgress(VideoSummaryStage.Uploading, "正在上传临时音频…");
             var segments = await _transcription.TranscribeAsync(
                 audioPath,
                 transcriptionProgress,

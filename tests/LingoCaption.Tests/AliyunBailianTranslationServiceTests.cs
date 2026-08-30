@@ -92,6 +92,47 @@ public sealed class AliyunBailianTranslationServiceTests
     }
 
     [Fact]
+    public async Task SpeechStopped_PublishesLatestSegmentSnapshot()
+    {
+        var connection = new FakeRealtimeWebSocketConnection();
+        await using var service = new AliyunBailianTranslationService(
+            CreateProviderOptions(),
+            new FakeRealtimeWebSocketConnectionFactory(connection));
+        var speechStoppedSubtitle = new TaskCompletionSource<SubtitleUpdate>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        service.SubtitleUpdated += (_, update) =>
+        {
+            if (update.SpeechStopped)
+            {
+                speechStoppedSubtitle.TrySetResult(update);
+            }
+        };
+
+        await service.StartAsync(new TranslationSessionOptions(
+            TranslationSessionOptions.SessionMode.Caption,
+            sourceLanguage: "zh",
+            targetLanguage: null,
+            requestSourceText: false));
+
+        connection.EnqueueJson("""
+            {"type":"input_audio_buffer.speech_started","item_id":"input-1"}
+            """);
+        connection.EnqueueJson("""
+            {"type":"conversation.item.input_audio_transcription.text","item_id":"input-1","text":"你","stash":"好"}
+            """);
+        connection.EnqueueJson("""
+            {"type":"input_audio_buffer.speech_stopped","item_id":"input-1"}
+            """);
+
+        var subtitle = await speechStoppedSubtitle.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal("你好", subtitle.PrimaryText);
+        Assert.True(subtitle.SpeechStopped);
+        Assert.False(subtitle.IsFinal);
+
+        await service.StopAsync();
+    }
+
+    [Fact]
     public async Task UnexpectedClose_RaisesStructuredInterruptionAndStopsProviderState()
     {
         var connection = new FakeRealtimeWebSocketConnection();

@@ -62,6 +62,35 @@ public sealed class MarkdownSummaryDocumentWriterTests
     }
 
     [Fact]
+    public async Task WriteAsync_CreatesMissingOutputDirectory()
+    {
+        var testDirectory = Path.Combine(
+            Path.GetTempPath(),
+            $"LingoCaption-Test-{Guid.NewGuid():N}");
+        var outputDirectory = Path.Combine(testDirectory, "LingoCaption");
+        var outputPath = Path.Combine(outputDirectory, "报告.md");
+        try
+        {
+            Assert.False(Directory.Exists(outputDirectory));
+
+            await new MarkdownSummaryDocumentWriter().WriteAsync(
+                outputPath,
+                CreateMedia(),
+                CreateSummary());
+
+            Assert.True(Directory.Exists(outputDirectory));
+            Assert.True(File.Exists(outputPath));
+        }
+        finally
+        {
+            if (Directory.Exists(testDirectory))
+            {
+                Directory.Delete(testDirectory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task WriteAsync_PreCancelledTokenPreservesExistingReport()
     {
         var directory = Path.Combine(Path.GetTempPath(), $"LingoCaption-Test-{Guid.NewGuid():N}");

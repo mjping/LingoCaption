@@ -11,6 +11,17 @@ public partial class OverlayWindow
 {
     private void ApplyActiveSegmentUpdate(SubtitleUpdate update)
     {
+        _latestSegmentSpeechStopped |= update.SpeechStopped;
+        if (update.SpeechStopped && _queuedSegmentUpdates.Count > 0)
+        {
+            var newestUpdate = _queuedSegmentUpdates.Last().Value;
+            if (ShouldActivateNewestQueuedSegment(newestUpdate))
+            {
+                ActivateNewestQueuedSegment();
+                return;
+            }
+        }
+
         if (update.IsFinal)
         {
             _partialUpdateTimer.Stop();
@@ -101,10 +112,8 @@ public partial class OverlayWindow
         {
             _latestSegmentIsFinal = true;
         }
-
         if (HasPendingSubtitlePages())
         {
-            _segmentAdvanceTimer.Stop();
             if (!_pageAdvanceTimer.IsEnabled)
             {
                 _pageAdvanceTimer.Start();
@@ -166,7 +175,7 @@ public partial class OverlayWindow
         }
         else if (_queuedSegmentUpdates.Count > 0)
         {
-            ScheduleSegmentAdvance(GetIncompleteSegmentWaitDuration(now));
+            EnsureIncompleteSegmentAdvanceScheduled(now);
         }
     }
 
@@ -180,7 +189,7 @@ public partial class OverlayWindow
     {
         if (_queuedSegmentUpdates.Count > 0)
         {
-            ScheduleSegmentAdvance(GetFinalSegmentHoldDuration(DateTimeOffset.Now));
+            EnsureIncompleteSegmentAdvanceScheduled(DateTimeOffset.Now);
         }
         else
         {
@@ -199,22 +208,41 @@ public partial class OverlayWindow
 
         _queuedSegmentUpdates[update.SegmentSequence] = update;
         _clearTimer.Stop();
-        if (HasPendingSubtitlePages())
+        var newestUpdate = _queuedSegmentUpdates.Last().Value;
+        if (ShouldActivateNewestQueuedSegment(newestUpdate))
         {
+            ActivateNewestQueuedSegment();
             return;
         }
 
-        if (_latestSegmentIsFinal && !_segmentAdvanceTimer.IsEnabled)
-        {
-            ScheduleSegmentAdvance(GetFinalSegmentHoldDuration(DateTimeOffset.Now));
-        }
-        else if (!_segmentAdvanceTimer.IsEnabled)
-        {
-            ScheduleSegmentAdvance(GetIncompleteSegmentWaitDuration(DateTimeOffset.Now));
-        }
+        EnsureIncompleteSegmentAdvanceScheduled(DateTimeOffset.Now);
     }
 
-    private void ActivateNextQueuedSegment()
+    private bool ShouldActivateNewestQueuedSegment(SubtitleUpdate update)
+    {
+        var hasVisibleText = !string.IsNullOrWhiteSpace(update.PrimaryText)
+            || (_showSecondary && !string.IsNullOrWhiteSpace(update.SecondaryText));
+        if (!hasVisibleText)
+        {
+            return false;
+        }
+
+        if (_queuedSegmentUpdates.Count > MaximumQueuedSegmentsBeforeCatchUp)
+        {
+            return true;
+        }
+
+        var stablePrimaryTextLength = Math.Clamp(
+            update.PrimaryStableTextLength ?? update.PrimaryText.Trim().Length,
+            0,
+            update.PrimaryText.Trim().Length);
+        return update.IsFinal
+            || update.SpeechStopped
+            || _latestSegmentSpeechStopped
+            || stablePrimaryTextLength >= ReliableSegmentStableTextLength;
+    }
+
+    private void ActivateNewestQueuedSegment()
     {
         if (_queuedSegmentUpdates.Count == 0)
         {
@@ -226,9 +254,9 @@ public partial class OverlayWindow
             return;
         }
 
-        var nextSegment = _queuedSegmentUpdates.First();
-        _queuedSegmentUpdates.Remove(nextSegment.Key);
-        ActivateSegment(nextSegment.Value);
+        var newestSegment = _queuedSegmentUpdates.Last().Value;
+        _queuedSegmentUpdates.Clear();
+        ActivateSegment(newestSegment);
     }
 
     private void ActivateSegment(SubtitleUpdate update)
@@ -236,6 +264,7 @@ public partial class OverlayWindow
         _latestSegmentSequence = update.SegmentSequence;
         _latestSegmentId = update.SegmentId;
         _latestSegmentIsFinal = false;
+        _latestSegmentSpeechStopped = false;
         _primaryPaginator.Reset();
         _secondaryPaginator.Reset();
         _primaryPresentation = SubtitlePagePresentation.Empty;
@@ -248,11 +277,6 @@ public partial class OverlayWindow
         _pendingPartialUpdate = null;
         _lastPartialUpdateAppliedAt = null;
         ApplyActiveSegmentUpdate(update);
-
-        if (!_latestSegmentIsFinal && _queuedSegmentUpdates.Count > 0)
-        {
-            ScheduleSegmentAdvance(GetIncompleteSegmentWaitDuration(DateTimeOffset.Now));
-        }
     }
 
     private TimeSpan GetAdaptivePageDisplayDuration(DateTimeOffset now)
@@ -280,14 +304,6 @@ public partial class OverlayWindow
             adjustedSeconds,
             MinimumPageDisplaySeconds,
             MaximumPageDisplaySeconds));
-    }
-
-    private TimeSpan GetFinalSegmentHoldDuration(DateTimeOffset now)
-    {
-        return GetAdaptiveSegmentDelay(
-            now,
-            MinimumFinalSegmentHoldDuration,
-            MaximumFinalSegmentHoldDuration);
     }
 
     private TimeSpan GetIncompleteSegmentWaitDuration(DateTimeOffset now)
@@ -322,6 +338,14 @@ public partial class OverlayWindow
         _segmentAdvanceTimer.Stop();
         _segmentAdvanceTimer.Interval = delay;
         _segmentAdvanceTimer.Start();
+    }
+
+    private void EnsureIncompleteSegmentAdvanceScheduled(DateTimeOffset now)
+    {
+        if (!_segmentAdvanceTimer.IsEnabled)
+        {
+            ScheduleSegmentAdvance(GetIncompleteSegmentWaitDuration(now));
+        }
     }
 
     private static void PresentText(
@@ -417,6 +441,7 @@ public partial class OverlayWindow
             _latestSegmentId = string.Empty;
             _latestSegmentSequence = -1;
             _latestSegmentIsFinal = false;
+            _latestSegmentSpeechStopped = false;
             _queuedSegmentUpdates.Clear();
             _primaryPaginator.Reset();
             _secondaryPaginator.Reset();

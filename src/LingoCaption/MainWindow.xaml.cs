@@ -65,7 +65,7 @@ public partial class MainWindow : Window
     private readonly VideoSummaryWorkflowController _videoSummaryController;
     private readonly HttpClient _videoSummaryHttpClient;
     private readonly string? _configurationError;
-    private readonly SortedDictionary<long, SubtitleUpdate> _finalSubtitleUpdates = [];
+    private readonly SubtitleHistory _subtitleHistory = new();
     private OverlayWindow? _overlay;
     private bool _isVideoSummaryRunning;
     private bool _isClosing;
@@ -175,8 +175,8 @@ public partial class MainWindow : Window
             ValidateSettings(settings);
             _settingsService.Save(settings);
 
-            _finalSubtitleUpdates.Clear();
-            CopyFinalSubtitlesButton.IsEnabled = false;
+            _subtitleHistory.Clear();
+            CopySubtitlesButton.IsEnabled = false;
             UpdateStatistics(TranslationSessionStatistics.Empty);
 
             EnsureOverlay(settings);
@@ -271,21 +271,18 @@ public partial class MainWindow : Window
         UpdateVadPresetDescription();
     }
 
-    private void CopyFinalSubtitlesButton_Click(object sender, RoutedEventArgs e)
+    private void CopySubtitlesButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_finalSubtitleUpdates.Count == 0)
+        var copyText = _subtitleHistory.CreateCopyText();
+        if (string.IsNullOrWhiteSpace(copyText))
         {
             return;
         }
 
-        var blocks = _finalSubtitleUpdates.Values.Select(update =>
-            string.IsNullOrWhiteSpace(update.SecondaryText)
-                ? update.PrimaryText
-                : $"原文：{update.SecondaryText}{Environment.NewLine}译文：{update.PrimaryText}");
         try
         {
-            Clipboard.SetText(string.Join($"{Environment.NewLine}{Environment.NewLine}", blocks));
-            SetStatus("本次最终字幕已复制");
+            Clipboard.SetText(copyText);
+            SetStatus("本次字幕已复制");
         }
         catch (Exception ex)
         {
@@ -299,15 +296,14 @@ public partial class MainWindow : Window
 
     private void Controller_SubtitleUpdated(object? sender, SubtitleUpdate update)
     {
+        // 字幕存档先于 UI 调度同步更新，复制操作不依赖 Dispatcher 是否已经处理回调。
+        _subtitleHistory.Update(update);
+
         // 捕获和 WebSocket 回调都不保证位于 UI 线程。
         Dispatcher.BeginInvoke(() =>
         {
             _overlay?.UpdateSubtitle(update);
-            if (update.IsFinal && !string.IsNullOrWhiteSpace(update.PrimaryText))
-            {
-                _finalSubtitleUpdates[update.SegmentSequence] = update;
-                CopyFinalSubtitlesButton.IsEnabled = true;
-            }
+            CopySubtitlesButton.IsEnabled = _subtitleHistory.HasCopyableSubtitles;
         });
     }
 
