@@ -11,6 +11,10 @@ namespace LingoCaption;
 
 public partial class VideoSummaryView : UserControl
 {
+    private static readonly HashSet<string> SupportedVideoExtensions = new(
+        [".mp4", ".mkv", ".webm", ".mov", ".avi", ".wmv", ".flv", ".mpeg", ".mpg", ".m4v"],
+        StringComparer.OrdinalIgnoreCase);
+
     private VideoSummaryWorkflowController? _controller;
     private VideoSummaryRequest? _request;
     private VideoSummaryResult? _result;
@@ -90,14 +94,124 @@ public partial class VideoSummaryView : UserControl
             return;
         }
 
+        SelectVideo(openDialog.FileName);
+    }
+
+    private void VideoDropTarget_PreviewDragEnter(object sender, DragEventArgs e)
+    {
+        UpdateDropVisual(e);
+    }
+
+    private void VideoDropTarget_PreviewDragOver(object sender, DragEventArgs e)
+    {
+        UpdateDropVisual(e);
+    }
+
+    private void VideoDropTarget_PreviewDragLeave(object sender, DragEventArgs e)
+    {
+        DropHintBorder.Visibility = Visibility.Collapsed;
+        e.Handled = true;
+    }
+
+    private void VideoDropTarget_PreviewDrop(object sender, DragEventArgs e)
+    {
+        DropHintBorder.Visibility = Visibility.Collapsed;
+        e.Handled = true;
+        if (!TryGetDroppedVideo(e.Data, out var videoPath, out var errorMessage))
+        {
+            MessageBox.Show(
+                errorMessage,
+                "无法拖入视频",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        SelectVideo(videoPath);
+    }
+
+    private void UpdateDropVisual(DragEventArgs e)
+    {
+        var canDrop = TryGetDroppedVideo(e.Data, out _, out var errorMessage);
+        e.Effects = canDrop ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+        DropHintBorder.Visibility = Visibility.Visible;
+        DropHintBorder.BorderBrush = (Brush)FindResource(canDrop ? "PrimaryBrush" : "DangerBrush");
+        DropHintBorder.Background = new SolidColorBrush(
+            canDrop ? Color.FromRgb(242, 246, 255) : Color.FromRgb(255, 244, 244));
+        DropHintText.Text = canDrop ? "松开以选择该视频" : errorMessage;
+    }
+
+    private bool TryGetDroppedVideo(
+        IDataObject data,
+        out string videoPath,
+        out string errorMessage)
+    {
+        videoPath = string.Empty;
+        if (IsRunning || _externalBusy)
+        {
+            errorMessage = "当前有任务正在运行，暂时不能更换视频。";
+            return false;
+        }
+
+        if (!data.GetDataPresent(DataFormats.FileDrop)
+            || data.GetData(DataFormats.FileDrop) is not string[] paths)
+        {
+            errorMessage = "请拖入一个本地视频文件。";
+            return false;
+        }
+
+        if (paths.Length != 1)
+        {
+            errorMessage = "一次只能拖入一个视频文件。";
+            return false;
+        }
+
+        var path = paths[0];
+        if (!File.Exists(path))
+        {
+            errorMessage = "请拖入文件，不能拖入文件夹。";
+            return false;
+        }
+
+        if (!IsSupportedVideoExtension(path))
+        {
+            errorMessage = "不支持该文件类型，请使用 MP4、MKV、WebM、MOV、AVI、WMV、FLV、MPEG 或 M4V。";
+            return false;
+        }
+
+        videoPath = path;
+        errorMessage = string.Empty;
+        return true;
+    }
+
+    internal static bool IsSupportedVideoExtension(string path)
+    {
+        return SupportedVideoExtensions.Contains(Path.GetExtension(path));
+    }
+
+    private void SelectVideo(string videoPath)
+    {
         try
         {
-            var outputPath = CreateAvailableOutputPath(openDialog.FileName);
-            _request = new VideoSummaryRequest(openDialog.FileName, outputPath);
+            var fullPath = Path.GetFullPath(videoPath);
+            if (!File.Exists(fullPath))
+            {
+                throw new FileNotFoundException("选择的视频文件不存在。", fullPath);
+            }
+
+            if (!IsSupportedVideoExtension(fullPath))
+            {
+                throw new InvalidOperationException(
+                    "不支持该文件类型，请使用 MP4、MKV、WebM、MOV、AVI、WMV、FLV、MPEG 或 M4V。");
+            }
+
+            var outputPath = CreateAvailableOutputPath(fullPath);
+            _request = new VideoSummaryRequest(fullPath, outputPath);
             _controller?.SetRequest(_request);
             _result = null;
-            SelectedFileText.Text = Path.GetFileName(openDialog.FileName);
-            SelectedFileText.ToolTip = openDialog.FileName;
+            SelectedFileText.Text = Path.GetFileName(fullPath);
+            SelectedFileText.ToolTip = fullPath;
             OutputPathText.Text = $"报告：{outputPath}";
             OutputPathText.ToolTip = outputPath;
             CompletedCard.Visibility = Visibility.Collapsed;

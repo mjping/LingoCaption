@@ -32,6 +32,7 @@ public sealed partial class AliyunBailianTranslationService
         public string LastPublishedPrimaryText { get; set; } = string.Empty;
         public string LastPublishedSecondaryText { get; set; } = string.Empty;
         public bool LastPublishedIsFinal { get; set; }
+        public bool LastPublishedSpeechStopped { get; set; }
         public int LastPublishedPrimaryStableTextLength { get; set; } = -1;
         public int LastPublishedSecondaryStableTextLength { get; set; } = -1;
         public int LastPublishedPrimaryPredictedStableTextLength { get; set; } = -1;

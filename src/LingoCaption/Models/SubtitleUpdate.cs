@@ -12,4 +12,5 @@ public sealed record SubtitleUpdate(
     int? PrimaryStableTextLength = null,
     int? SecondaryStableTextLength = null,
     int? PrimaryPredictedStableTextLength = null,
-    int? SecondaryPredictedStableTextLength = null);
+    int? SecondaryPredictedStableTextLength = null,
+    bool SpeechStopped = false);

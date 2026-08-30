@@ -53,7 +53,9 @@ public sealed class AliyunBatchSpeechTranscriptionServiceTests
             Assert.Contains(handler.Requests, request =>
                 request.Method == HttpMethod.Post
                 && request.Uri.Host == "upload.example.com"
-                && request.ContentType?.StartsWith("multipart/form-data", StringComparison.Ordinal) == true);
+                && request.ContentType?.StartsWith("multipart/form-data", StringComparison.Ordinal) == true
+                && request.Version == HttpVersion.Version11
+                && request.ExpectContinue == true);
             Assert.Contains(handler.Requests, request =>
                 request.Uri.AbsolutePath.EndsWith("/transcription", StringComparison.Ordinal)
                 && request.Headers.TryGetValue("X-DashScope-OssResourceResolve", out var value)
@@ -305,6 +307,26 @@ public sealed class AliyunBatchSpeechTranscriptionServiceTests
         }
     }
 
+    [Fact]
+    public void ParseCurlOutput_ReturnsFinalStatusAndPreservesProviderBody()
+    {
+        const string output = "<Error>Policy expired.</Error>\r\n__LINGOCAPTION_HTTP_STATUS__:403";
+
+        var result = AliyunBatchSpeechTranscriptionService.ParseCurlOutput(output);
+
+        Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
+        Assert.Equal("<Error>Policy expired.</Error>", result.Body);
+    }
+
+    [Fact]
+    public void EscapeCurlConfigurationValue_EscapesPathsQuotesAndLineBreaks()
+    {
+        var escaped = AliyunBatchSpeechTranscriptionService.EscapeCurlConfigurationValue(
+            "C:\\临时目录\\\"音频\"\r\n.m4a");
+
+        Assert.Equal("C:\\\\临时目录\\\\\\\"音频\\\"\\r\\n.m4a", escaped);
+    }
+
     private static AliyunVideoSummaryOptions CreateOptions()
     {
         return new AliyunVideoSummaryOptions
@@ -377,7 +399,9 @@ public sealed class AliyunBatchSpeechTranscriptionServiceTests
                 request.Method,
                 request.RequestUri!,
                 request.Content?.Headers.ContentType?.ToString(),
-                headers));
+                headers,
+                request.Version,
+                request.Headers.ExpectContinue));
             if (request.Content is not null)
             {
                 _ = await request.Content.ReadAsByteArrayAsync(cancellationToken);
@@ -391,7 +415,9 @@ public sealed class AliyunBatchSpeechTranscriptionServiceTests
         HttpMethod Method,
         Uri Uri,
         string? ContentType,
-        IReadOnlyDictionary<string, string> Headers);
+        IReadOnlyDictionary<string, string> Headers,
+        Version Version,
+        bool? ExpectContinue);
 
     private sealed class ScriptedHttpHandler(
         params Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>[] steps)
@@ -414,7 +440,9 @@ public sealed class AliyunBatchSpeechTranscriptionServiceTests
                 request.Method,
                 request.RequestUri!,
                 request.Content?.Headers.ContentType?.ToString(),
-                headers));
+                headers,
+                request.Version,
+                request.Headers.ExpectContinue));
             return _steps.Dequeue()(request, cancellationToken);
         }
     }

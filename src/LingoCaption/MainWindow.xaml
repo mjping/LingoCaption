@@ -242,14 +242,14 @@
                             <TextBlock Text="用于判断断句、服务响应和网络传输是否正常"
                                        Foreground="{StaticResource TextSecondaryBrush}" Margin="0,4,0,0" />
                         </StackPanel>
-                        <Button x:Name="CopyFinalSubtitlesButton"
+                        <Button x:Name="CopySubtitlesButton"
                                 Grid.Column="1"
-                                Content="复制最终字幕"
+                                Content="复制本次字幕"
                                 Style="{StaticResource SecondaryButton}"
                                 IsEnabled="False"
                                 Padding="14,7"
                                 Margin="18,0,0,0"
-                                Click="CopyFinalSubtitlesButton_Click" />
+                                Click="CopySubtitlesButton_Click" />
                     </Grid>
                     <Grid Grid.Row="1" Margin="0,18,0,12">
                         <Grid.ColumnDefinitions>
