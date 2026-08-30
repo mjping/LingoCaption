@@ -71,6 +71,7 @@ public sealed partial class TranslationSessionController
                     await _translation.StartAsync(options, cancellationToken);
                     try
                     {
+                        ResetAudioTimeline();
                         await _capture.StartAsync(cancellationToken);
                     }
                     catch

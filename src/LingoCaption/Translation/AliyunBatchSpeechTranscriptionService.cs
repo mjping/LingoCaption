@@ -8,6 +8,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using LingoCaption.Models;
 
 namespace LingoCaption.Translation;
@@ -19,6 +20,9 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
     private const int MaximumUploadAttempts = 3;
     private static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan DefaultUploadRetryDelay = TimeSpan.FromSeconds(1);
+    private static readonly Regex CurlProgressPattern = new(
+        @"^\s*[#=Oo-]+\s+([0-9]+(?:\.[0-9]+)?)%\s*$",
+        RegexOptions.CultureInvariant);
 
     private readonly AliyunVideoSummaryOptions _options;
     private readonly HttpClient _httpClient;
@@ -277,7 +281,10 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
             },
             process);
         var standardOutputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var standardErrorTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        var standardErrorTask = ReadCurlStandardErrorAsync(
+            process.StandardError,
+            value => progress?.Report(value * 0.45),
+            cancellationToken);
         try
         {
             var configuration = BuildCurlConfiguration(file, policy, key, objectName);
@@ -328,7 +335,7 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         var builder = new StringBuilder();
         AppendCurlOption(builder, "url", policy.UploadHost.AbsoluteUri);
         AppendCurlFlag(builder, "location");
-        AppendCurlFlag(builder, "silent");
+        AppendCurlFlag(builder, "progress-bar");
         AppendCurlFlag(builder, "show-error");
         AppendCurlOption(builder, "request", "POST");
         AppendCurlOption(builder, "output", "-");
@@ -383,6 +390,44 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         return int.TryParse(statusText, NumberStyles.None, CultureInfo.InvariantCulture, out var status)
             ? ((HttpStatusCode)status, body)
             : (null, body);
+    }
+
+    internal static async Task<string> ReadCurlStandardErrorAsync(
+        TextReader reader,
+        Action<double>? reportProgress,
+        CancellationToken cancellationToken)
+    {
+        var detail = new StringBuilder();
+        string? line;
+        while ((line = await reader.ReadLineAsync(cancellationToken)) is not null)
+        {
+            var match = CurlProgressPattern.Match(line);
+            if (match.Success
+                && double.TryParse(
+                    match.Groups[1].ValueSpan,
+                    NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture,
+                    out var percentage)
+                && percentage is >= 0 and <= 100)
+            {
+                reportProgress?.Invoke(percentage / 100);
+                continue;
+            }
+
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            if (detail.Length > 0)
+            {
+                detail.AppendLine();
+            }
+
+            detail.Append(line.Trim());
+        }
+
+        return detail.ToString();
     }
 
     private static void TryKillProcess(Process process)
