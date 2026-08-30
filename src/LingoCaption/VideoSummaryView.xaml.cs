@@ -1,0 +1,327 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using LingoCaption.Models;
+using LingoCaption.Services;
+using Microsoft.Win32;
+
+namespace LingoCaption;
+
+public partial class VideoSummaryView : UserControl
+{
+    private VideoSummaryWorkflowController? _controller;
+    private VideoSummaryRequest? _request;
+    private VideoSummaryResult? _result;
+    private string? _configurationError;
+    private string _outputDirectory = AppSettings.DefaultSummaryOutputDirectory;
+    private bool _externalBusy;
+
+    public VideoSummaryView()
+    {
+        InitializeComponent();
+        SetOutputDirectory(_outputDirectory);
+    }
+
+    public event EventHandler? RunningStateChanged;
+    public event EventHandler? OutputDirectoryChanged;
+
+    public bool IsRunning => _controller?.IsRunning == true;
+    public string OutputDirectory => _outputDirectory;
+
+    public void SetOutputDirectory(string directory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        _outputDirectory = Path.GetFullPath(directory);
+        SaveDirectoryText.Text = _outputDirectory;
+        SaveDirectoryText.ToolTip = _outputDirectory;
+        ApplyButtonState();
+    }
+
+    public void AttachController(VideoSummaryWorkflowController controller)
+    {
+        ArgumentNullException.ThrowIfNull(controller);
+        if (_controller is not null)
+        {
+            throw new InvalidOperationException("视频总结控制器已连接。");
+        }
+
+        _controller = controller;
+        _controller.ProgressChanged += Controller_ProgressChanged;
+        _controller.StateChanged += Controller_StateChanged;
+        ApplyButtonState();
+    }
+
+    public void DetachController()
+    {
+        if (_controller is null)
+        {
+            return;
+        }
+
+        _controller.ProgressChanged -= Controller_ProgressChanged;
+        _controller.StateChanged -= Controller_StateChanged;
+        _controller = null;
+    }
+
+    public void SetExternalBusy(bool isBusy)
+    {
+        _externalBusy = isBusy;
+        ApplyButtonState();
+    }
+
+    public void SetConfigurationError(string? message)
+    {
+        _configurationError = message;
+    }
+
+    private void SelectVideoButton_Click(object sender, RoutedEventArgs e)
+    {
+        var openDialog = new OpenFileDialog
+        {
+            Title = "选择需要总结的视频",
+            CheckFileExists = true,
+            Multiselect = false,
+            Filter = "视频文件|*.mp4;*.mkv;*.webm;*.mov;*.avi;*.wmv;*.flv;*.mpeg;*.mpg;*.m4v|所有文件|*.*"
+        };
+        if (openDialog.ShowDialog(Window.GetWindow(this)) != true)
+        {
+            return;
+        }
+
+        try
+        {
+            var outputPath = CreateAvailableOutputPath(openDialog.FileName);
+            _request = new VideoSummaryRequest(openDialog.FileName, outputPath);
+            _controller?.SetRequest(_request);
+            _result = null;
+            SelectedFileText.Text = Path.GetFileName(openDialog.FileName);
+            SelectedFileText.ToolTip = openDialog.FileName;
+            OutputPathText.Text = $"报告：{outputPath}";
+            OutputPathText.ToolTip = outputPath;
+            CompletedCard.Visibility = Visibility.Collapsed;
+            TaskProgressBar.IsIndeterminate = false;
+            TaskProgressBar.Value = 0;
+            ProgressValueText.Text = string.Empty;
+            ProgressMessageText.Text = "已就绪，开始后将提取音轨并上传到百炼";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "无法选择视频", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+
+        ApplyButtonState();
+    }
+
+    private void SelectSaveDirectoryButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "选择视频总结文档保存位置",
+            InitialDirectory = GetExistingDirectory(_outputDirectory),
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(Window.GetWindow(this)) == true)
+        {
+            ChangeOutputDirectory(dialog.FolderName);
+        }
+    }
+
+    private void UseDefaultSaveDirectoryButton_Click(object sender, RoutedEventArgs e)
+    {
+        ChangeOutputDirectory(AppSettings.DefaultSummaryOutputDirectory);
+    }
+
+    private async void StartButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_controller is null || _request is null)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_configurationError))
+        {
+            MessageBox.Show(
+                _configurationError,
+                "无法开始视频总结",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        try
+        {
+            CompletedCard.Visibility = Visibility.Collapsed;
+            _result = await _controller.StartAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "视频总结失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void CancelButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_controller is not null)
+        {
+            CancelButton.IsEnabled = false;
+            await _controller.CancelAsync();
+        }
+    }
+
+    private void RetryButton_Click(object sender, RoutedEventArgs e)
+    {
+        StartButton_Click(sender, e);
+    }
+
+    private void OpenReportButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_result is not null)
+        {
+            OpenWithShell(_result.OutputPath);
+        }
+    }
+
+    private void OpenFolderButton_Click(object sender, RoutedEventArgs e)
+    {
+        var directory = _result is null ? null : Path.GetDirectoryName(_result.OutputPath);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            OpenWithShell(directory);
+        }
+    }
+
+    private void Controller_ProgressChanged(object? sender, VideoSummaryProgress progress)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            ProgressMessageText.Text = progress.Message;
+            TaskProgressBar.IsIndeterminate = progress.Fraction is null;
+            if (progress.Fraction is double fraction)
+            {
+                TaskProgressBar.Value = fraction;
+                ProgressValueText.Text = $"{fraction:P0}";
+            }
+            else
+            {
+                ProgressValueText.Text = string.Empty;
+            }
+        });
+    }
+
+    private void Controller_StateChanged(object? sender, VideoSummaryStateChangedEventArgs state)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            StatusText.Text = state.Message;
+            StatusDot.Fill = (Brush)FindResource(state.State switch
+            {
+                VideoSummaryWorkflowState.Completed => "SuccessBrush",
+                VideoSummaryWorkflowState.Failed => "DangerBrush",
+                VideoSummaryWorkflowState.Cancelled => "TextMutedBrush",
+                VideoSummaryWorkflowState.Running => "PrimaryBrush",
+                _ => "TextMutedBrush"
+            });
+
+            if (state.Result is not null)
+            {
+                _result = state.Result;
+                CompletedPathText.Text = state.Result.OutputPath;
+                CompletedPathText.ToolTip = state.Result.OutputPath;
+                CompletedCard.Visibility = Visibility.Visible;
+            }
+
+            if (state.State is VideoSummaryWorkflowState.Failed or VideoSummaryWorkflowState.Cancelled)
+            {
+                TaskProgressBar.IsIndeterminate = false;
+                ProgressValueText.Text = string.Empty;
+                ProgressMessageText.Text = state.Message;
+            }
+
+            ApplyButtonState();
+            RunningStateChanged?.Invoke(this, EventArgs.Empty);
+        });
+    }
+
+    private void ApplyButtonState()
+    {
+        var isRunning = IsRunning;
+        SelectVideoButton.IsEnabled = !isRunning && !_externalBusy;
+        SelectSaveDirectoryButton.IsEnabled = !isRunning && !_externalBusy;
+        UseDefaultSaveDirectoryButton.IsEnabled = !isRunning
+            && !_externalBusy
+            && !string.Equals(
+                Path.TrimEndingDirectorySeparator(_outputDirectory),
+                Path.TrimEndingDirectorySeparator(AppSettings.DefaultSummaryOutputDirectory),
+                StringComparison.OrdinalIgnoreCase);
+        StartButton.IsEnabled = _request is not null && !isRunning && !_externalBusy;
+        CancelButton.IsEnabled = isRunning;
+    }
+
+    private void ChangeOutputDirectory(string directory)
+    {
+        try
+        {
+            SetOutputDirectory(directory);
+            if (_request is not null)
+            {
+                var outputPath = CreateAvailableOutputPath(_request.InputPath);
+                _request = _request with { OutputPath = outputPath };
+                _controller?.SetRequest(_request);
+                OutputPathText.Text = $"报告：{outputPath}";
+                OutputPathText.ToolTip = outputPath;
+            }
+
+            OutputDirectoryChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "无法更改保存位置", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private string CreateAvailableOutputPath(string inputPath)
+    {
+        var baseName = $"{Path.GetFileNameWithoutExtension(inputPath)}-总结";
+        var outputPath = Path.Combine(_outputDirectory, $"{baseName}.md");
+        for (var copyNumber = 2; File.Exists(outputPath); copyNumber++)
+        {
+            outputPath = Path.Combine(_outputDirectory, $"{baseName} ({copyNumber}).md");
+        }
+
+        return outputPath;
+    }
+
+    private static string GetExistingDirectory(string directory)
+    {
+        var current = directory;
+        while (!string.IsNullOrWhiteSpace(current) && !Directory.Exists(current))
+        {
+            current = Path.GetDirectoryName(current);
+        }
+
+        return string.IsNullOrWhiteSpace(current)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+            : current;
+    }
+
+    private static void OpenWithShell(string path)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = path,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "无法打开文件", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+}

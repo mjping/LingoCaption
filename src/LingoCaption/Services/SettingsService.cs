@@ -42,7 +42,8 @@ public sealed class SettingsService
                 Mode = ParseMode(stored.Mode),
                 ShowSourceText = stored.ShowSourceText,
                 SubtitleFontSize = stored.SubtitleFontSize,
-                VoiceActivityDetectionPreset = ParseVadPreset(stored.VadPreset)
+                VoiceActivityDetectionPreset = ParseVadPreset(stored.VadPreset),
+                SummaryOutputDirectory = ParseSummaryOutputDirectory(stored.SummaryOutputDirectory)
             };
         }
         catch
@@ -63,7 +64,8 @@ public sealed class SettingsService
             Mode = settings.Mode.ToString(),
             ShowSourceText = settings.ShowSourceText,
             SubtitleFontSize = settings.SubtitleFontSize,
-            VadPreset = settings.VoiceActivityDetectionPreset.ToString()
+            VadPreset = settings.VoiceActivityDetectionPreset.ToString(),
+            SummaryOutputDirectory = settings.SummaryOutputDirectory
         };
 
         File.WriteAllText(_settingsPath, JsonSerializer.Serialize(stored, _jsonOptions));
@@ -88,11 +90,27 @@ public sealed class SettingsService
             : TranslationSessionOptions.VadPreset.Balanced;
     }
 
+    private static string ParseSummaryOutputDirectory(string? value)
+    {
+        try
+        {
+            return Path.GetFullPath(
+                string.IsNullOrWhiteSpace(value)
+                    ? AppSettings.DefaultSummaryOutputDirectory
+                    : value);
+        }
+        catch
+        {
+            return AppSettings.DefaultSummaryOutputDirectory;
+        }
+    }
+
     private sealed class StoredSettings
     {
         public string Mode { get; set; } = nameof(TranslationSessionOptions.SessionMode.Translation);
         public bool ShowSourceText { get; set; }
         public double SubtitleFontSize { get; set; } = 34;
         public string VadPreset { get; set; } = nameof(TranslationSessionOptions.VadPreset.Balanced);
+        public string? SummaryOutputDirectory { get; set; }
     }
 }

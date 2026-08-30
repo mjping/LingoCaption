@@ -27,10 +27,7 @@ public sealed class ApplicationConfigurationService
 
     public AliyunBailianOptions LoadAliyunBailianOptions()
     {
-        var values = new MutableAliyunBailianOptions();
-        // 基础文件提供非敏感默认值，本地文件后加载并覆盖其中的同名字段。
-        ApplyConfiguration(Path.Combine(_baseDirectory, BaseFileName), values, required: true);
-        ApplyConfiguration(Path.Combine(_baseDirectory, LocalFileName), values, required: false);
+        var values = LoadConfiguration();
 
         return new AliyunBailianOptions
         {
@@ -39,6 +36,28 @@ public sealed class ApplicationConfigurationService
             Region = values.Region ?? "cn-beijing",
             Model = values.Model ?? "qwen3.5-livetranslate-flash-realtime"
         };
+    }
+
+    public AliyunVideoSummaryOptions LoadAliyunVideoSummaryOptions()
+    {
+        var values = LoadConfiguration();
+        return new AliyunVideoSummaryOptions
+        {
+            ApiKey = values.ApiKey ?? string.Empty,
+            WorkspaceId = values.WorkspaceId ?? string.Empty,
+            Region = values.Region ?? "cn-beijing",
+            TranscriptionModel = values.TranscriptionModel ?? "qwen3-asr-flash-filetrans",
+            SummaryModel = values.SummaryModel ?? "qwen3.7-flash"
+        };
+    }
+
+    private MutableAliyunBailianOptions LoadConfiguration()
+    {
+        var values = new MutableAliyunBailianOptions();
+        // 基础文件提供非敏感默认值，本地文件后加载并覆盖其中的同名字段。
+        ApplyConfiguration(Path.Combine(_baseDirectory, BaseFileName), values, required: true);
+        ApplyConfiguration(Path.Combine(_baseDirectory, LocalFileName), values, required: false);
+        return values;
     }
 
     private void ApplyConfiguration(
@@ -71,6 +90,8 @@ public sealed class ApplicationConfigurationService
             destination.WorkspaceId = source.WorkspaceId ?? destination.WorkspaceId;
             destination.Region = source.Region ?? destination.Region;
             destination.Model = source.Model ?? destination.Model;
+            destination.TranscriptionModel = source.TranscriptionModel ?? destination.TranscriptionModel;
+            destination.SummaryModel = source.SummaryModel ?? destination.SummaryModel;
         }
         catch (JsonException ex)
         {
@@ -91,5 +112,7 @@ public sealed class ApplicationConfigurationService
         public string? WorkspaceId { get; set; }
         public string? Region { get; set; }
         public string? Model { get; set; }
+        public string? TranscriptionModel { get; set; }
+        public string? SummaryModel { get; set; }
     }
 }

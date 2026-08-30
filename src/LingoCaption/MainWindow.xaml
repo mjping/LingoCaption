@@ -1,6 +1,7 @@
 <Window x:Class="LingoCaption.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:LingoCaption"
         Title="LingoCaption"
         Icon="Assets/LingoCaption.ico"
         Width="980"
@@ -33,18 +34,27 @@
                     <TextBlock Text="LingoCaption" Foreground="White" FontSize="16" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" />
                 </StackPanel>
-                <Border Grid.Row="1" Background="#273248" CornerRadius="8" Padding="11,10">
-                    <StackPanel Orientation="Horizontal">
-                        <Ellipse Width="7" Height="7" Fill="#8FA0FF" VerticalAlignment="Center" />
-                        <TextBlock Text="字幕工作台" Foreground="White" Margin="10,0,0,0" />
-                    </StackPanel>
-                </Border>
-                <TextBlock Grid.Row="3" Text="实时捕获 · 即时显示" Foreground="#8590A3"
+                <StackPanel Grid.Row="1">
+                    <RadioButton x:Name="CaptionWorkspaceButton"
+                                 GroupName="WorkspaceNavigation"
+                                 IsChecked="True"
+                                 Style="{StaticResource SidebarNavigationButton}"
+                                 Click="CaptionWorkspaceButton_Click">
+                        <TextBlock Text="字幕工作台" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                    </RadioButton>
+                    <RadioButton x:Name="VideoSummaryWorkspaceButton"
+                                 GroupName="WorkspaceNavigation"
+                                 Style="{StaticResource SidebarNavigationButton}"
+                                 Click="VideoSummaryWorkspaceButton_Click">
+                        <TextBlock Text="视频总结" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                    </RadioButton>
+                </StackPanel>
+                <TextBlock Grid.Row="3" Text="实时字幕 · 视频总结" Foreground="#8590A3"
                            FontSize="11" Margin="4,0,0,0" />
             </Grid>
         </Border>
 
-        <ScrollViewer Grid.Column="1"
+        <ScrollViewer x:Name="CaptionWorkspace" Grid.Column="1"
                       VerticalScrollBarVisibility="Auto"
                       HorizontalScrollBarVisibility="Disabled">
             <Grid Margin="30,26,30,28">
@@ -301,5 +311,8 @@
             </Grid>
         </Grid>
         </ScrollViewer>
+        <local:VideoSummaryView x:Name="VideoSummaryWorkspace"
+                                Grid.Column="1"
+                                Visibility="Collapsed" />
     </Grid>
 </Window>

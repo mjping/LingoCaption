@@ -1,0 +1,18 @@
+LingoCaption uses FFmpeg as a separate process for local media decoding.
+
+Runtime build:
+  FFmpeg 9.0.1 branch build n9.0.1-11-ge47273f4d9
+  BtbN FFmpeg-Builds, win64 LGPL shared variant
+  https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-08-29-13-12
+
+FFmpeg is licensed under the GNU Lesser General Public License version 3
+or later. The selected build excludes GPL and non-free components.
+
+Corresponding source and build scripts:
+  https://github.com/FFmpeg/FFmpeg/tree/e47273f4d9
+  https://github.com/BtbN/FFmpeg-Builds/tree/a1b5c41
+
+License text and compliance guidance:
+  COPYING.LGPLv3 (included beside the runtime binaries)
+  https://ffmpeg.org/legal.html
+  https://www.gnu.org/licenses/lgpl-3.0.html

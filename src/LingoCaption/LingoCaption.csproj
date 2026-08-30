@@ -21,12 +21,31 @@
     <Resource Include="Assets\LingoCaption.png" />
   </ItemGroup>
 
+  <ItemGroup Condition="Exists('ffmpeg\ffmpeg.exe')">
+    <Content Include="ffmpeg\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+
   <ItemGroup>
     <None Update="appsettings.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Update="appsettings.local.json" Condition="Exists('appsettings.local.json')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>Never</CopyToPublishDirectory>
     </None>
   </ItemGroup>
+
+  <Target Name="EnsureFfmpegComplianceFilesForPublish" BeforeTargets="Publish">
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\ffmpeg\ffmpeg.exe')"
+           Text="发布视频总结功能前必须运行 tools\Get-FFmpeg.ps1。" />
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\ffmpeg\ffprobe.exe')"
+           Text="FFmpeg 发布目录缺少 ffprobe.exe。" />
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\ffmpeg\FFmpeg-NOTICE.txt')"
+           Text="FFmpeg 发布目录缺少构建和对应源码说明。" />
+    <Error Condition="!Exists('$(MSBuildProjectDirectory)\ffmpeg\COPYING.LGPLv3')"
+           Text="FFmpeg 发布目录缺少 LGPLv3 许可证文本。" />
+  </Target>
 </Project>
