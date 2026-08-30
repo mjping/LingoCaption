@@ -4,7 +4,7 @@ using LingoCaption.Models;
 
 namespace LingoCaption.Services;
 
-/// <summary>在当前用户的 LocalAppData 中持久化非敏感的界面与语言偏好。</summary>
+/// <summary>在当前用户的 LocalAppData 中持久化非敏感界面偏好；语言始终使用启动默认值。</summary>
 public sealed class SettingsService
 {
     private readonly string _settingsPath;
@@ -36,11 +36,10 @@ public sealed class SettingsService
                 return new AppSettings();
             }
 
+            // 语言不进入持久化结构；未赋值属性保留自动检测和中文的产品默认值。
             return new AppSettings
             {
                 Mode = ParseMode(stored.Mode),
-                SourceLanguage = stored.SourceLanguage,
-                TargetLanguage = stored.TargetLanguage,
                 ShowSourceText = stored.ShowSourceText,
                 SubtitleFontSize = stored.SubtitleFontSize,
                 VoiceActivityDetectionPreset = ParseVadPreset(stored.VadPreset)
@@ -62,8 +61,6 @@ public sealed class SettingsService
         var stored = new StoredSettings
         {
             Mode = settings.Mode.ToString(),
-            SourceLanguage = settings.SourceLanguage,
-            TargetLanguage = settings.TargetLanguage,
             ShowSourceText = settings.ShowSourceText,
             SubtitleFontSize = settings.SubtitleFontSize,
             VadPreset = settings.VoiceActivityDetectionPreset.ToString()
@@ -94,8 +91,6 @@ public sealed class SettingsService
     private sealed class StoredSettings
     {
         public string Mode { get; set; } = nameof(TranslationSessionOptions.SessionMode.Translation);
-        public string SourceLanguage { get; set; } = "en";
-        public string TargetLanguage { get; set; } = "zh";
         public bool ShowSourceText { get; set; }
         public double SubtitleFontSize { get; set; } = 34;
         public string VadPreset { get; set; } = nameof(TranslationSessionOptions.VadPreset.Balanced);

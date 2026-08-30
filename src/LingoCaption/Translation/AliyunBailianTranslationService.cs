@@ -31,6 +31,8 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
     // 启动与停止必须串行，防止两个 WebSocket 会话交叉创建或释放。
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
+    // ClientWebSocket 只允许一个并发发送操作；音频与会话更新共用此门串行发送。
+    private readonly SemaphoreSlim _sendGate = new(1, 1);
     private readonly AliyunBailianOptions _providerOptions;
 
     private ClientWebSocket? _socket;
@@ -39,8 +41,10 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
     private Channel<byte[]>? _audioChannel;
     private CancellationTokenSource? _sessionCancellation;
     private Task? _sendTask;
+    private Task? _sourceLanguageLockTask;
     private Task? _receiveTask;
     private TaskCompletionSource<bool>? _sessionFinished;
+    private TaskCompletionSource<bool>? _sourceLanguageLockUpdated;
     private bool _isRunning;
     private int _audioBacklogReported;
     private long _silentTailBudgetBytes;
@@ -49,6 +53,8 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
     // 两种协议共用接收循环，并按服务端消息项隔离各语音段的原文与译文。
     private TranslationSessionOptions.SessionMode _sessionMode;
     private bool _requestSourceText;
+    private bool _shouldLockDetectedSourceLanguage;
+    private bool _sourceLanguageLockStarted;
     private readonly Dictionary<string, SubtitleSegmentState> _subtitleSegments =
         new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _translationItemSegments =
@@ -141,6 +147,10 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 _sessionMode = options.Mode;
                 _requestSourceText = options.Mode == TranslationSessionOptions.SessionMode.Translation
                     && options.RequestSourceText;
+                _shouldLockDetectedSourceLanguage = options.ShouldLockDetectedSourceLanguage;
+                _sourceLanguageLockStarted = false;
+                _sourceLanguageLockTask = null;
+                _sourceLanguageLockUpdated = null;
                 _silentTailBudgetBytes = CalculateSilentTailBudgetBytes(
                     vadSilenceDurationMilliseconds);
                 _remainingSilentTailBytes = 0;
@@ -309,6 +319,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         Channel<byte[]>? audioChannel;
         CancellationTokenSource? sessionCancellation;
         Task? sendTask;
+        Task? sourceLanguageLockTask;
         Task? receiveTask;
         TaskCompletionSource<bool>? sessionFinished;
 
@@ -320,6 +331,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
             audioChannel = _audioChannel;
             sessionCancellation = _sessionCancellation;
             sendTask = _sendTask;
+            sourceLanguageLockTask = _sourceLanguageLockTask;
             receiveTask = _receiveTask;
             sessionFinished = _sessionFinished;
             _audioChannel = null;
@@ -336,6 +348,11 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
 
         try
         {
+            if (sourceLanguageLockTask is not null)
+            {
+                await sourceLanguageLockTask.WaitAsync(shutdownCancellation.Token);
+            }
+
             if (sendTask is not null)
             {
                 await sendTask.WaitAsync(shutdownCancellation.Token);
@@ -408,9 +425,13 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     _socket = null;
                     _sessionCancellation = null;
                     _sendTask = null;
+                    _sourceLanguageLockTask = null;
                     _receiveTask = null;
                     _sessionFinished = null;
+                    _sourceLanguageLockUpdated = null;
                     _requestSourceText = false;
+                    _shouldLockDetectedSourceLanguage = false;
+                    _sourceLanguageLockStarted = false;
                     _silentTailBudgetBytes = 0;
                     _remainingSilentTailBytes = 0;
                     ResetSubtitleState();
@@ -449,15 +470,14 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         if (options.Mode == TranslationSessionOptions.SessionMode.Translation)
         {
             // LiveTranslate 默认开启 ASR；显式 null 才能在协议层停止原文输出。
+            // 单语自动检测需要首个完整识别事件中的 language，锁定后再按用户设置恢复。
             inputAudioTranscription["model"] = options.RequestSourceText
+                || options.ShouldLockDetectedSourceLanguage
                 ? AsrRealtimeModel
                 : null;
         }
 
-        if (!string.Equals(
-                options.SourceLanguage,
-                TranslationSessionOptions.AutoDetectSourceLanguageCode,
-                StringComparison.OrdinalIgnoreCase))
+        if (!options.UsesAutomaticSourceLanguage)
         {
             inputAudioTranscription["language"] = options.SourceLanguage;
         }
@@ -506,6 +526,34 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         };
     }
 
+    private static object CreateSourceLanguageLockUpdate(
+        TranslationSessionOptions.SessionMode mode,
+        string language,
+        bool requestSourceText)
+    {
+        var inputAudioTranscription = new Dictionary<string, object?>
+        {
+            ["language"] = language
+        };
+        if (mode == TranslationSessionOptions.SessionMode.Translation)
+        {
+            // 首段检测完成后，关闭为检测而临时启用的 ASR，避免后续原文输出与用量。
+            inputAudioTranscription["model"] = requestSourceText
+                ? AsrRealtimeModel
+                : null;
+        }
+
+        return new
+        {
+            event_id = CreateEventId(),
+            type = "session.update",
+            session = new
+            {
+                input_audio_transcription = inputAudioTranscription
+            }
+        };
+    }
+
     private static int GetVadSilenceDurationMilliseconds(TranslationSessionOptions options)
     {
         return (options.Mode, options.VoiceActivityDetectionPreset) switch
@@ -548,7 +596,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         return true;
     }
 
-    private static async Task SendAudioLoopAsync(
+    private async Task SendAudioLoopAsync(
         ClientWebSocket socket,
         ChannelReader<byte[]> audioReader,
         CancellationToken cancellationToken)
@@ -650,7 +698,16 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         switch (typeElement.GetString())
         {
             case "session.updated":
-                sessionUpdated.TrySetResult(true);
+                if (!sessionUpdated.TrySetResult(true))
+                {
+                    TaskCompletionSource<bool>? sourceLanguageLockUpdated;
+                    lock (_stateSync)
+                    {
+                        sourceLanguageLockUpdated = _sourceLanguageLockUpdated;
+                    }
+
+                    sourceLanguageLockUpdated?.TrySetResult(true);
+                }
                 break;
 
             case "session.finished":
@@ -709,13 +766,15 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                 break;
 
             case "conversation.item.input_audio_transcription.completed":
+                var completedTranscription = ReadString(root, "transcript");
+                TryLockDetectedSourceLanguage(root, completedTranscription);
+
                 var completedTranscriptionSegment = GetInputSubtitleSegment(root);
                 if (completedTranscriptionSegment is null)
                 {
                     break;
                 }
 
-                var completedTranscription = ReadString(root, "transcript");
                 if (_sessionMode == TranslationSessionOptions.SessionMode.Caption)
                 {
                     completedTranscriptionSegment.PrimaryText = completedTranscription;
@@ -825,7 +884,16 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
                     _providerErrorCount++;
                 }
                 PublishStatistics();
-                sessionUpdated.TrySetException(exception);
+                if (!sessionUpdated.TrySetException(exception))
+                {
+                    TaskCompletionSource<bool>? sourceLanguageLockUpdated;
+                    lock (_stateSync)
+                    {
+                        sourceLanguageLockUpdated = _sourceLanguageLockUpdated;
+                    }
+
+                    sourceLanguageLockUpdated?.TrySetException(exception);
+                }
                 StatusChanged?.Invoke(this, exception.Message);
                 break;
         }
@@ -861,6 +929,97 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         {
             segment.SpeechStopped = true;
             segment.SpeechStoppedTimestamp = Stopwatch.GetTimestamp();
+        }
+    }
+
+    private void TryLockDetectedSourceLanguage(JsonElement root, string transcript)
+    {
+        var language = ReadString(root, "language");
+        if (string.IsNullOrWhiteSpace(transcript) || string.IsNullOrWhiteSpace(language))
+        {
+            return;
+        }
+
+        lock (_stateSync)
+        {
+            if (!_isRunning
+                || !_shouldLockDetectedSourceLanguage
+                || _sourceLanguageLockStarted
+                || _socket is null
+                || _sessionCancellation is null)
+            {
+                return;
+            }
+
+            _sourceLanguageLockStarted = true;
+            var sourceLanguageLockUpdated = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            _sourceLanguageLockUpdated = sourceLanguageLockUpdated;
+            _sourceLanguageLockTask = LockDetectedSourceLanguageAsync(
+                _socket,
+                _sessionMode,
+                language,
+                _requestSourceText,
+                sourceLanguageLockUpdated,
+                _sessionCancellation.Token);
+        }
+    }
+
+    private async Task LockDetectedSourceLanguageAsync(
+        ClientWebSocket socket,
+        TranslationSessionOptions.SessionMode mode,
+        string language,
+        bool requestSourceText,
+        TaskCompletionSource<bool> sourceLanguageLockUpdated,
+        CancellationToken cancellationToken)
+    {
+        using var updateTimeout = new CancellationTokenSource(ConnectionTimeout);
+        using var updateCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            updateTimeout.Token);
+        try
+        {
+            await SendJsonAsync(
+                socket,
+                CreateSourceLanguageLockUpdate(mode, language, requestSourceText),
+                updateCancellation.Token);
+            await sourceLanguageLockUpdated.Task.WaitAsync(updateCancellation.Token);
+
+            var reportSuccess = false;
+            lock (_stateSync)
+            {
+                if (ReferenceEquals(_socket, socket) && _isRunning)
+                {
+                    _shouldLockDetectedSourceLanguage = false;
+                    reportSuccess = true;
+                }
+            }
+
+            if (reportSuccess)
+            {
+                StatusChanged?.Invoke(this, $"已检测并锁定源语言：{language}");
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // 会话停止时取消待发送的锁定更新属于正常清理路径。
+        }
+        catch (Exception)
+        {
+            var retryOnNextSegment = false;
+            lock (_stateSync)
+            {
+                if (ReferenceEquals(_socket, socket) && _isRunning)
+                {
+                    _sourceLanguageLockStarted = false;
+                    retryOnNextSegment = true;
+                }
+            }
+
+            if (retryOnNextSegment)
+            {
+                StatusChanged?.Invoke(this, "源语言锁定失败，将在下一段语音后重试");
+            }
         }
     }
 
@@ -1376,17 +1535,25 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
         return string.Concat(stableText, ReadString(element, "stash"));
     }
 
-    private static async Task SendJsonAsync(
+    private async Task SendJsonAsync(
         ClientWebSocket socket,
         object payload,
         CancellationToken cancellationToken)
     {
-        var json = JsonSerializer.SerializeToUtf8Bytes(payload);
-        await socket.SendAsync(
-            json,
-            WebSocketMessageType.Text,
-            endOfMessage: true,
-            cancellationToken);
+        await _sendGate.WaitAsync(cancellationToken);
+        try
+        {
+            var json = JsonSerializer.SerializeToUtf8Bytes(payload);
+            await socket.SendAsync(
+                json,
+                WebSocketMessageType.Text,
+                endOfMessage: true,
+                cancellationToken);
+        }
+        finally
+        {
+            _sendGate.Release();
+        }
     }
 
     private static string CreateEventId()
@@ -1397,6 +1564,7 @@ public sealed class AliyunBailianTranslationService : ISpeechTranslationService
     public async ValueTask DisposeAsync()
     {
         await StopAsync();
+        _sendGate.Dispose();
         _lifecycleGate.Dispose();
     }
 }

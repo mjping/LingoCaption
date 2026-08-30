@@ -4,6 +4,7 @@ namespace LingoCaption.Models;
 public sealed record TranslationSessionOptions
 {
     public const string AutoDetectSourceLanguageCode = "auto";
+    public const string ContinuousAutoDetectSourceLanguageCode = "auto-continuous";
 
     public enum SessionMode
     {
@@ -37,4 +38,16 @@ public sealed record TranslationSessionOptions
     public string? TargetLanguage { get; }
     public bool RequestSourceText { get; }
     public VadPreset VoiceActivityDetectionPreset { get; }
+
+    public bool ShouldLockDetectedSourceLanguage => string.Equals(
+        SourceLanguage,
+        AutoDetectSourceLanguageCode,
+        StringComparison.OrdinalIgnoreCase);
+
+    public bool UsesAutomaticSourceLanguage =>
+        ShouldLockDetectedSourceLanguage
+        || string.Equals(
+            SourceLanguage,
+            ContinuousAutoDetectSourceLanguageCode,
+            StringComparison.OrdinalIgnoreCase);
 }
