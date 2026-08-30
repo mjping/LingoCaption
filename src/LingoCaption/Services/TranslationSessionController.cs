@@ -11,8 +11,12 @@ namespace LingoCaption.Services;
 public sealed partial class TranslationSessionController : IAsyncDisposable
 {
     private const int DefaultMaximumReconnectAttempts = 3;
+    private const int PcmBytesPerSecond = 16_000 * sizeof(short);
+    private const long MinimumAudioGapQpcTicks = TimeSpan.TicksPerMillisecond * 100;
+    private const long MaximumAudioGapFillQpcTicks = TimeSpan.TicksPerSecond * 2;
 
     private readonly object _stateSync = new();
+    private readonly object _audioTimelineSync = new();
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly IAudioCaptureService _capture;
     private readonly ISpeechTranslationService _translation;
@@ -25,6 +29,7 @@ public sealed partial class TranslationSessionController : IAsyncDisposable
     private bool _isRunning;
     private bool _isReconnecting;
     private bool _disposed;
+    private long _lastAudioFrameEndQpc;
 
     public TranslationSessionController(
         IAudioCaptureService capture,
@@ -105,6 +110,7 @@ public sealed partial class TranslationSessionController : IAsyncDisposable
                 // 先建立云端连接，再启动捕获，避免会话尚未就绪时丢失开头音频。
                 StatusChanged?.Invoke(this, "正在连接字幕服务…");
                 await _translation.StartAsync(options, startCancellation.Token);
+                ResetAudioTimeline();
                 await _capture.StartAsync(startCancellation.Token);
 
                 lock (_stateSync)
@@ -192,6 +198,10 @@ public sealed partial class TranslationSessionController : IAsyncDisposable
         {
             captureError = ex;
         }
+        finally
+        {
+            ResetAudioTimeline();
+        }
 
         try
         {
@@ -238,7 +248,70 @@ public sealed partial class TranslationSessionController : IAsyncDisposable
 
     private void OnAudioAvailable(object? sender, AudioFrameEventArgs e)
     {
+        var missingAudioByteCount = UpdateAudioTimeline(e);
+        if (missingAudioByteCount > 0)
+        {
+            // WASAPI 回环在设备静音时可能完全不回调。先补齐时间缺口，让服务端 VAD
+            // 能把暂停或拖动视频前后的语音拆成两个片段，再发送恢复后的真实音频。
+            _translation.PushAudio(new byte[missingAudioByteCount]);
+        }
+
         _translation.PushAudio(e.Data);
+    }
+
+    private int UpdateAudioTimeline(AudioFrameEventArgs frame)
+    {
+        lock (_audioTimelineSync)
+        {
+            var missingAudioByteCount = CalculateMissingAudioByteCount(
+                _lastAudioFrameEndQpc,
+                frame.QpcPosition);
+            _lastAudioFrameEndQpc = frame.QpcPosition > 0
+                ? AddWithoutOverflow(
+                    frame.QpcPosition,
+                    ConvertAudioBytesToQpcTicks(frame.Data.Length))
+                : 0;
+            return missingAudioByteCount;
+        }
+    }
+
+    internal static int CalculateMissingAudioByteCount(
+        long previousFrameEndQpc,
+        long currentFrameStartQpc)
+    {
+        if (previousFrameEndQpc <= 0 || currentFrameStartQpc <= previousFrameEndQpc)
+        {
+            return 0;
+        }
+
+        var gapQpcTicks = currentFrameStartQpc - previousFrameEndQpc;
+        if (gapQpcTicks < MinimumAudioGapQpcTicks)
+        {
+            return 0;
+        }
+
+        var cappedGapQpcTicks = Math.Min(gapQpcTicks, MaximumAudioGapFillQpcTicks);
+        var byteCount = (int)(cappedGapQpcTicks * PcmBytesPerSecond
+            / TimeSpan.TicksPerSecond);
+        return byteCount - (byteCount % sizeof(short));
+    }
+
+    private static long ConvertAudioBytesToQpcTicks(int byteCount)
+    {
+        return (long)byteCount * TimeSpan.TicksPerSecond / PcmBytesPerSecond;
+    }
+
+    private static long AddWithoutOverflow(long value, long increment)
+    {
+        return value > long.MaxValue - increment ? long.MaxValue : value + increment;
+    }
+
+    private void ResetAudioTimeline()
+    {
+        lock (_audioTimelineSync)
+        {
+            _lastAudioFrameEndQpc = 0;
+        }
     }
 
     private void ForwardStatus(object? sender, string status)

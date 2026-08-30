@@ -319,6 +319,24 @@ public sealed class AliyunBatchSpeechTranscriptionServiceTests
     }
 
     [Fact]
+    public async Task ReadCurlStandardErrorAsync_ReportsProgressAndPreservesErrors()
+    {
+        using var reader = new StringReader(
+            "\r#=#=# 0.0%\r######## 12.5%\r################################ 50.0%"
+            + "\r######################################################################## 100.0%\n"
+            + "curl: (56) connection reset\r\n");
+        var reported = new List<double>();
+
+        var detail = await AliyunBatchSpeechTranscriptionService.ReadCurlStandardErrorAsync(
+            reader,
+            reported.Add,
+            CancellationToken.None);
+
+        Assert.Equal([0, 0.125, 0.5, 1], reported);
+        Assert.Equal("curl: (56) connection reset", detail);
+    }
+
+    [Fact]
     public void EscapeCurlConfigurationValue_EscapesPathsQuotesAndLineBreaks()
     {
         var escaped = AliyunBatchSpeechTranscriptionService.EscapeCurlConfigurationValue(

@@ -495,11 +495,11 @@ public sealed partial class AliyunBailianTranslationService
 
     private void ResetSubtitleState()
     {
+        // 自动重连也会进入这里；只重置协议状态，字幕序号要在服务实例内持续递增。
         _subtitleSegments.Clear();
         _translationItemSegments.Clear();
         _responseSegments.Clear();
         _subtitleSegmentOrder.Clear();
-        _nextSubtitleSegmentSequence = 0;
     }
 
     private string SanitizeProviderMessage(string message)

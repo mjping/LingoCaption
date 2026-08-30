@@ -157,6 +157,47 @@ public sealed class AliyunBailianTranslationServiceTests
         await service.StopAsync();
     }
 
+    [Fact]
+    public async Task SegmentSequence_RemainsMonotonicAcrossRestart()
+    {
+        var firstConnection = new FakeRealtimeWebSocketConnection();
+        var secondConnection = new FakeRealtimeWebSocketConnection();
+        await using var service = new AliyunBailianTranslationService(
+            CreateProviderOptions(),
+            new FakeRealtimeWebSocketConnectionFactory(firstConnection, secondConnection));
+        var subtitles = Channel.CreateUnbounded<SubtitleUpdate>();
+        service.SubtitleUpdated += (_, update) =>
+        {
+            if (update.IsFinal)
+            {
+                subtitles.Writer.TryWrite(update);
+            }
+        };
+        var options = new TranslationSessionOptions(
+            TranslationSessionOptions.SessionMode.Caption,
+            sourceLanguage: "zh",
+            targetLanguage: null,
+            requestSourceText: false);
+
+        await service.StartAsync(options);
+        firstConnection.EnqueueJson("""
+            {"type":"conversation.item.input_audio_transcription.completed","item_id":"input-1","transcript":"第一句"}
+            """);
+        var firstSubtitle = await subtitles.Reader.ReadAsync().AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(2));
+        await service.StopAsync();
+
+        await service.StartAsync(options);
+        secondConnection.EnqueueJson("""
+            {"type":"conversation.item.input_audio_transcription.completed","item_id":"input-2","transcript":"第二句"}
+            """);
+        var secondSubtitle = await subtitles.Reader.ReadAsync().AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(secondSubtitle.SegmentSequence > firstSubtitle.SegmentSequence);
+        await service.StopAsync();
+    }
+
     private static AliyunBailianOptions CreateProviderOptions()
     {
         return new AliyunBailianOptions
@@ -184,14 +225,19 @@ public sealed class AliyunBailianTranslationServiceTests
     }
 
     private sealed class FakeRealtimeWebSocketConnectionFactory(
-        FakeRealtimeWebSocketConnection connection) : IRealtimeWebSocketConnectionFactory
+        params FakeRealtimeWebSocketConnection[] connections) : IRealtimeWebSocketConnectionFactory
     {
+        private readonly ConcurrentQueue<FakeRealtimeWebSocketConnection> _connections =
+            new(connections);
+
         public IRealtimeWebSocketConnection Create(
             string apiKey,
             TimeSpan keepAliveInterval,
             TimeSpan keepAliveTimeout)
         {
-            return connection;
+            return _connections.TryDequeue(out var connection)
+                ? connection
+                : throw new InvalidOperationException("没有可用的测试 WebSocket 连接。");
         }
     }
 

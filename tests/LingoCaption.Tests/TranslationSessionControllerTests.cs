@@ -108,6 +108,50 @@ public sealed class TranslationSessionControllerTests
         Assert.False(capture.IsRunning);
     }
 
+    [Fact]
+    public async Task LoopbackGap_InsertsSilenceBeforePlaybackResumes()
+    {
+        var capture = new FakeAudioCaptureService();
+        var translation = new FakeSpeechTranslationService();
+        await using var controller = new TranslationSessionController(capture, translation);
+        var firstFrame = new byte[3_200];
+        firstFrame[0] = 1;
+        var resumedFrame = new byte[3_200];
+        resumedFrame[0] = 2;
+
+        await controller.StartAsync(CreateOptions());
+        capture.EmitAudio(firstFrame, qpcPosition: 10_000_000);
+        capture.EmitAudio(resumedFrame, qpcPosition: 16_000_000);
+
+        var submittedAudio = translation.PushedAudio.ToArray();
+        Assert.Equal(3, submittedAudio.Length);
+        Assert.Same(firstFrame, submittedAudio[0]);
+        Assert.Equal(16_000, submittedAudio[1].Length);
+        Assert.All(submittedAudio[1], value => Assert.Equal(0, value));
+        Assert.Same(resumedFrame, submittedAudio[2]);
+    }
+
+    [Fact]
+    public async Task Restart_ResetsLoopbackTimelineBeforeFirstNewFrame()
+    {
+        var capture = new FakeAudioCaptureService();
+        var translation = new FakeSpeechTranslationService();
+        await using var controller = new TranslationSessionController(capture, translation);
+
+        await controller.StartAsync(CreateOptions());
+        capture.EmitAudio(new byte[3_200], qpcPosition: 10_000_000);
+        await controller.StopAsync();
+        translation.PushedAudio.Clear();
+
+        await controller.StartAsync(CreateOptions());
+        var firstRestartedFrame = new byte[3_200];
+        capture.EmitAudio(firstRestartedFrame, qpcPosition: 100_000_000);
+
+        var submittedAudio = translation.PushedAudio.ToArray();
+        Assert.Single(submittedAudio);
+        Assert.Same(firstRestartedFrame, submittedAudio[0]);
+    }
+
     private static TranslationSessionOptions CreateOptions()
     {
         return new TranslationSessionOptions(
@@ -119,11 +163,7 @@ public sealed class TranslationSessionControllerTests
 
     private sealed class FakeAudioCaptureService : IAudioCaptureService
     {
-        public event EventHandler<AudioFrameEventArgs>? AudioAvailable
-        {
-            add { }
-            remove { }
-        }
+        public event EventHandler<AudioFrameEventArgs>? AudioAvailable;
 
         public event EventHandler<string>? StatusChanged
         {
@@ -148,6 +188,11 @@ public sealed class TranslationSessionControllerTests
             StopCount++;
             IsRunning = false;
             return Task.CompletedTask;
+        }
+
+        public void EmitAudio(byte[] data, long qpcPosition)
+        {
+            AudioAvailable?.Invoke(this, new AudioFrameEventArgs(data, qpcPosition));
         }
 
         public async ValueTask DisposeAsync()
@@ -189,6 +234,7 @@ public sealed class TranslationSessionControllerTests
         public int StopCount { get; private set; }
         public int StartFailuresRemaining { get; set; }
         public bool AlwaysFailStart { get; set; }
+        public ConcurrentQueue<byte[]> PushedAudio { get; } = new();
 
         public Task StartAsync(
             TranslationSessionOptions options,
@@ -209,6 +255,7 @@ public sealed class TranslationSessionControllerTests
 
         public void PushAudio(byte[] pcm16Audio)
         {
+            PushedAudio.Enqueue(pcm16Audio);
         }
 
         public Task StopAsync()

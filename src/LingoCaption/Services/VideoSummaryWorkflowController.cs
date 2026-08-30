@@ -150,7 +150,7 @@ public sealed class VideoSummaryWorkflowController : IAsyncDisposable
 
             var transcriptionProgress = new Progress<double?>(value =>
             {
-                if (value is null || value >= 0.5)
+                if (value is null || value > 0.5)
                 {
                     PublishProgress(
                         VideoSummaryStage.Transcribing,
