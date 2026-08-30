@@ -89,6 +89,7 @@ public partial class MainWindow : Window
         _controller.SubtitleUpdated += Controller_SubtitleUpdated;
         _controller.StatusChanged += Controller_StatusChanged;
         _controller.StatisticsUpdated += Controller_StatisticsUpdated;
+        _controller.SessionStateChanged += Controller_SessionStateChanged;
     }
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
@@ -239,10 +240,17 @@ public partial class MainWindow : Window
 
     private void Controller_StatusChanged(object? sender, string status)
     {
+        Dispatcher.BeginInvoke(() => SetStatus(status));
+    }
+
+    private void Controller_SessionStateChanged(
+        object? sender,
+        TranslationSessionStateChangedEventArgs state)
+    {
         Dispatcher.BeginInvoke(() =>
         {
-            SetStatus(status);
-            if (status.Contains("中断", StringComparison.Ordinal))
+            ApplyRunningState(state.IsRunning);
+            if (!state.IsRunning)
             {
                 _overlay?.HideSession();
             }
@@ -457,6 +465,7 @@ public partial class MainWindow : Window
             _controller.SubtitleUpdated -= Controller_SubtitleUpdated;
             _controller.StatusChanged -= Controller_StatusChanged;
             _controller.StatisticsUpdated -= Controller_StatisticsUpdated;
+            _controller.SessionStateChanged -= Controller_SessionStateChanged;
             await _controller.DisposeAsync();
             _overlay?.Close();
         }

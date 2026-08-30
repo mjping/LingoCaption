@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 
 namespace LingoCaption.Translation;
@@ -10,18 +9,29 @@ internal sealed class SubtitleHypothesisStabilizer
         TimeSpan.FromMilliseconds(180);
 
     private readonly List<HypothesisObservation> _history = [];
+    private readonly TimeProvider _timeProvider;
+
+    public SubtitleHypothesisStabilizer()
+        : this(TimeProvider.System)
+    {
+    }
+
+    internal SubtitleHypothesisStabilizer(TimeProvider timeProvider)
+    {
+        _timeProvider = timeProvider;
+    }
 
     public int Observe(string hypothesis, int confirmedPrefixLength)
     {
         ArgumentNullException.ThrowIfNull(hypothesis);
 
-        var observedAt = Stopwatch.GetTimestamp();
+        var observedAt = _timeProvider.GetTimestamp();
         var confirmedLength = Math.Clamp(confirmedPrefixLength, 0, hypothesis.Length);
         _history.Add(new HypothesisObservation(hypothesis, observedAt));
         TrimHistory(observedAt);
 
         if (_history.Count < 2
-            || Stopwatch.GetElapsedTime(_history[0].ObservedAt, observedAt)
+            || _timeProvider.GetElapsedTime(_history[0].ObservedAt, observedAt)
                 < MinimumAgreementDuration)
         {
             return confirmedLength;
@@ -48,7 +58,7 @@ internal sealed class SubtitleHypothesisStabilizer
     {
         // 保留刚好覆盖观察窗口的一个基准快照以及此后的全部修订。
         while (_history.Count > 2
-               && Stopwatch.GetElapsedTime(_history[1].ObservedAt, observedAt)
+               && _timeProvider.GetElapsedTime(_history[1].ObservedAt, observedAt)
                    >= MinimumAgreementDuration)
         {
             _history.RemoveAt(0);
