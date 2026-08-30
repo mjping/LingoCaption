@@ -7,12 +7,18 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>14.0</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\LingoCaption.ico</ApplicationIcon>
     <AssemblyName>LingoCaption</AssemblyName>
     <RootNamespace>LingoCaption</RootNamespace>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="NAudio.Wasapi" Version="3.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\LingoCaption.ico" />
+    <Resource Include="Assets\LingoCaption.png" />
   </ItemGroup>
 
   <ItemGroup>

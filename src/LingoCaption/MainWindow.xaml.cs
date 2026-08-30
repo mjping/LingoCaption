@@ -14,7 +14,8 @@ public partial class MainWindow : Window
 {
     private static readonly IReadOnlyList<LanguageOption> SourceLanguages =
     [
-        new("自动检测", TranslationSessionOptions.AutoDetectSourceLanguageCode),
+        new("自动检测一次（单语视频）", TranslationSessionOptions.AutoDetectSourceLanguageCode),
+        new("持续自动检测（多语言）", TranslationSessionOptions.ContinuousAutoDetectSourceLanguageCode),
         new("英语", "en"),
         new("中文普通话", "zh"),
         new("粤语", "yue"),
