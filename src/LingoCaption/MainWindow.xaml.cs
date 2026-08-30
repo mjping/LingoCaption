@@ -1,8 +1,10 @@
 using System.ComponentModel;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using LingoCaption.Audio;
+using LingoCaption.Media;
 using LingoCaption.Models;
 using LingoCaption.Services;
 using LingoCaption.Translation;
@@ -60,9 +62,12 @@ public partial class MainWindow : Window
 
     private readonly SettingsService _settingsService = new();
     private readonly TranslationSessionController _controller;
+    private readonly VideoSummaryWorkflowController _videoSummaryController;
+    private readonly HttpClient _videoSummaryHttpClient;
     private readonly string? _configurationError;
     private readonly SortedDictionary<long, SubtitleUpdate> _finalSubtitleUpdates = [];
     private OverlayWindow? _overlay;
+    private bool _isVideoSummaryRunning;
     private bool _isClosing;
 
     public MainWindow()
@@ -71,15 +76,31 @@ public partial class MainWindow : Window
 
         // 配置错误延迟到用户启动会话时展示，使主窗口仍可正常打开。
         AliyunBailianOptions providerOptions;
+        AliyunVideoSummaryOptions videoSummaryOptions;
         try
         {
-            providerOptions = new ApplicationConfigurationService()
-                .LoadAliyunBailianOptions();
+            var configuration = new ApplicationConfigurationService();
+            providerOptions = configuration.LoadAliyunBailianOptions();
+            videoSummaryOptions = configuration.LoadAliyunVideoSummaryOptions();
         }
         catch (InvalidOperationException ex)
         {
             providerOptions = new AliyunBailianOptions();
+            videoSummaryOptions = new AliyunVideoSummaryOptions();
             _configurationError = ex.Message;
+        }
+
+        string? videoSummaryConfigurationError = _configurationError;
+        if (videoSummaryConfigurationError is null)
+        {
+            try
+            {
+                videoSummaryOptions.Validate();
+            }
+            catch (InvalidOperationException ex)
+            {
+                videoSummaryConfigurationError = ex.Message;
+            }
         }
 
         // UI 只在组合入口选择具体实现，后续交互全部通过控制器与抽象接口完成。
@@ -90,6 +111,24 @@ public partial class MainWindow : Window
         _controller.StatusChanged += Controller_StatusChanged;
         _controller.StatisticsUpdated += Controller_StatisticsUpdated;
         _controller.SessionStateChanged += Controller_SessionStateChanged;
+
+        _videoSummaryHttpClient = new HttpClient
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        _videoSummaryController = new VideoSummaryWorkflowController(
+            new FfmpegVideoAudioExtractor(),
+            new AliyunBatchSpeechTranscriptionService(
+                videoSummaryOptions,
+                _videoSummaryHttpClient),
+            new AliyunTranscriptSummarizationService(
+                videoSummaryOptions,
+                _videoSummaryHttpClient),
+            new MarkdownSummaryDocumentWriter());
+        VideoSummaryWorkspace.AttachController(_videoSummaryController);
+        VideoSummaryWorkspace.SetConfigurationError(videoSummaryConfigurationError);
+        VideoSummaryWorkspace.RunningStateChanged += VideoSummaryWorkspace_RunningStateChanged;
+        VideoSummaryWorkspace.OutputDirectoryChanged += VideoSummaryWorkspace_OutputDirectoryChanged;
     }
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
@@ -104,6 +143,7 @@ public partial class MainWindow : Window
         ShowSourceCheckBox.IsChecked = settings.ShowSourceText;
         FontSizeSlider.Value = settings.SubtitleFontSize;
         VadPresetBox.SelectedValue = settings.VoiceActivityDetectionPreset;
+        VideoSummaryWorkspace.SetOutputDirectory(settings.SummaryOutputDirectory);
 
         SourceLanguageBox.SelectedIndex = SourceLanguageBox.SelectedIndex < 0 ? 0 : SourceLanguageBox.SelectedIndex;
         TargetLanguageBox.SelectedIndex = TargetLanguageBox.SelectedIndex < 0 ? 0 : TargetLanguageBox.SelectedIndex;
@@ -118,6 +158,16 @@ public partial class MainWindow : Window
 
     private async void StartButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_videoSummaryController.IsRunning)
+        {
+            MessageBox.Show(
+                "视频总结任务运行时不能启动实时字幕。",
+                "任务正在运行",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
         ApplyRunningState(isRunning: false, isBusy: true);
         try
         {
@@ -176,6 +226,36 @@ public partial class MainWindow : Window
     private void ModeButton_Click(object sender, RoutedEventArgs e)
     {
         ApplyModeToUi();
+    }
+
+    private void CaptionWorkspaceButton_Click(object sender, RoutedEventArgs e)
+    {
+        CaptionWorkspace.Visibility = Visibility.Visible;
+        VideoSummaryWorkspace.Visibility = Visibility.Collapsed;
+    }
+
+    private void VideoSummaryWorkspaceButton_Click(object sender, RoutedEventArgs e)
+    {
+        CaptionWorkspace.Visibility = Visibility.Collapsed;
+        VideoSummaryWorkspace.Visibility = Visibility.Visible;
+    }
+
+    private void VideoSummaryWorkspace_RunningStateChanged(object? sender, EventArgs e)
+    {
+        _isVideoSummaryRunning = VideoSummaryWorkspace.IsRunning;
+        ApplyRunningState(_controller.IsRunning);
+    }
+
+    private void VideoSummaryWorkspace_OutputDirectoryChanged(object? sender, EventArgs e)
+    {
+        try
+        {
+            _settingsService.Save(ReadSettingsFromUi());
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(ex.Message, "无法保存设置", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void ShowSourceCheckBox_Click(object sender, RoutedEventArgs e)
@@ -298,7 +378,8 @@ public partial class MainWindow : Window
             TargetLanguage = TargetLanguageBox.SelectedValue as string ?? "zh",
             ShowSourceText = ShowSourceCheckBox.IsChecked == true,
             SubtitleFontSize = FontSizeSlider.Value,
-            VoiceActivityDetectionPreset = GetSelectedVadPreset()
+            VoiceActivityDetectionPreset = GetSelectedVadPreset(),
+            SummaryOutputDirectory = VideoSummaryWorkspace.OutputDirectory
         };
     }
 
@@ -380,9 +461,10 @@ public partial class MainWindow : Window
         ShowSourceCheckBox.IsEnabled = protocolOptionsEnabled;
         VadPresetBox.IsEnabled = protocolOptionsEnabled;
 
-        StartButton.IsEnabled = !isRunning && !isBusy;
+        StartButton.IsEnabled = !isRunning && !isBusy && !_isVideoSummaryRunning;
         StopButton.IsEnabled = isRunning && !isBusy;
         PreviewButton.IsEnabled = !isBusy;
+        VideoSummaryWorkspace.SetExternalBusy(isRunning || isBusy);
     }
 
     private void UpdateVadPresetDescription()
@@ -454,6 +536,17 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_videoSummaryController.IsRunning
+            && MessageBox.Show(
+                "视频总结仍在处理。关闭应用将取消本地任务；已提交的云端转写可能继续运行至临时文件过期。确定关闭吗？",
+                "任务仍在处理",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
+            return;
+        }
+
         // 首次关闭先取消 WPF 默认流程，异步释放完成后再次调用 Close 真正退出。
         e.Cancel = true;
         _isClosing = true;
@@ -466,12 +559,19 @@ public partial class MainWindow : Window
             _controller.StatusChanged -= Controller_StatusChanged;
             _controller.StatisticsUpdated -= Controller_StatisticsUpdated;
             _controller.SessionStateChanged -= Controller_SessionStateChanged;
+            VideoSummaryWorkspace.RunningStateChanged -= VideoSummaryWorkspace_RunningStateChanged;
+            VideoSummaryWorkspace.OutputDirectoryChanged -= VideoSummaryWorkspace_OutputDirectoryChanged;
+            VideoSummaryWorkspace.DetachController();
+            await _videoSummaryController.DisposeAsync();
             await _controller.DisposeAsync();
+            _videoSummaryHttpClient.Dispose();
             _overlay?.Close();
         }
         finally
         {
-            Close();
+            // DisposeAsync 在空闲状态可能同步完成。延后到当前 Closing 事件返回后再关闭，
+            // 避免 WPF 抛出“窗口关闭期间无法再次 Close”。
+            _ = Dispatcher.BeginInvoke(new Action(Close));
         }
     }
 

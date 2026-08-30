@@ -42,3 +42,6 @@ Desktop.ini
 *.raw
 *.mp3
 *.flac
+
+# Downloaded FFmpeg runtime (restored by tools/Get-FFmpeg.ps1)
+src/LingoCaption/ffmpeg/
