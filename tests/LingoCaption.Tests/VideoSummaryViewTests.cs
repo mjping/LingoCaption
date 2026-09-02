@@ -1,7 +1,17 @@
+using LingoCaption.Models;
+
 namespace LingoCaption.Tests;
 
 public sealed class VideoSummaryViewTests
 {
+    [Fact]
+    public void DefaultSamplingPreset_IsBalanced()
+    {
+        Assert.Equal(
+            VideoFrameSamplingPreset.Balanced,
+            VideoSummaryView.DefaultSamplingPreset);
+    }
+
     [Theory]
     [InlineData("video.mp4")]
     [InlineData("video.MKV")]

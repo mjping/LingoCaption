@@ -68,6 +68,43 @@ public sealed class AliyunBatchSpeechTranscriptionServiceTests
     }
 
     [Fact]
+    public async Task TranscribeAsync_ReturnsEmptyWhenCompletedAudioContainsNoSpeech()
+    {
+        var handler = new QueuedHttpHandler(
+            Json(HttpStatusCode.OK, """
+                {"data":{"policy":"policy","signature":"signature","upload_dir":"dashscope-instant/test","upload_host":"https://upload.example.com","oss_access_key_id":"access","x_oss_object_acl":"private","x_oss_forbid_overwrite":"true"}}
+                """),
+            Json(HttpStatusCode.OK, "{}"),
+            Json(HttpStatusCode.OK, """
+                {"output":{"task_id":"task-1","task_status":"PENDING"}}
+                """),
+            Json(HttpStatusCode.OK, """
+                {"output":{"task_id":"task-1","task_status":"SUCCEEDED","result":{"transcription_url":"https://result.example.com/transcript.json"}}}
+                """),
+            Json(HttpStatusCode.OK, """
+                {"transcripts":[{"channel_id":0,"sentences":[]}]}
+                """));
+        using var client = new HttpClient(handler);
+        var service = new AliyunBatchSpeechTranscriptionService(
+            CreateOptions(),
+            client,
+            TimeSpan.Zero);
+        var audioPath = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(audioPath, [1]);
+
+            var segments = await service.TranscribeAsync(audioPath);
+
+            Assert.Empty(segments);
+        }
+        finally
+        {
+            File.Delete(audioPath);
+        }
+    }
+
+    [Fact]
     public void ParseTranscript_SortsAndDropsEmptySentences()
     {
         const string json = """

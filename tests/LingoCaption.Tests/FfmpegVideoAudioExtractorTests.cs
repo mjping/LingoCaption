@@ -28,11 +28,12 @@ public sealed class FfmpegVideoAudioExtractorTests
         Assert.Equal("matroska,webm", media.ContainerFormat);
         Assert.Equal(TimeSpan.FromSeconds(125.5), media.Duration);
         Assert.Equal(123456, media.FileSizeBytes);
+        Assert.Equal(0, media.VideoStreamIndex);
         Assert.Equal(2, media.AudioStreamIndex);
     }
 
     [Fact]
-    public void ProbeResult_RejectsVideoWithoutAudio()
+    public void ProbeResult_AcceptsVideoWithoutAudio()
     {
         const string json = """
             {
@@ -41,10 +42,10 @@ public sealed class FfmpegVideoAudioExtractorTests
             }
             """;
 
-        var error = Assert.Throws<InvalidOperationException>(
-            () => FfmpegVideoAudioExtractor.ParseProbeResult(json, "silent.mp4"));
+        var media = FfmpegVideoAudioExtractor.ParseProbeResult(json, "silent.mp4");
 
-        Assert.Contains("不包含可用音轨", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, media.VideoStreamIndex);
+        Assert.Null(media.AudioStreamIndex);
     }
 
     [Fact]
@@ -63,7 +64,24 @@ public sealed class FfmpegVideoAudioExtractorTests
 
         var media = FfmpegVideoAudioExtractor.ParseProbeResult(json, "多音轨.mkv");
 
+        Assert.Equal(0, media.VideoStreamIndex);
         Assert.Equal(3, media.AudioStreamIndex);
+    }
+
+    [Fact]
+    public void ProbeResult_RejectsFileWithoutVideoStream()
+    {
+        const string json = """
+            {
+              "streams": [{"index":1,"codec_type":"audio","disposition":{"default":1}}],
+              "format":{"format_name":"mov,mp4","duration":"60","size":"1000"}
+            }
+            """;
+
+        var error = Assert.Throws<InvalidOperationException>(
+            () => FfmpegVideoAudioExtractor.ParseProbeResult(json, "audio-only.mp4"));
+
+        Assert.Contains("视频画面", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

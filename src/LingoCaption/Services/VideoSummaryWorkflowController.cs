@@ -10,8 +10,9 @@ public sealed class VideoSummaryWorkflowController : IAsyncDisposable
 {
     private readonly object _stateSync = new();
     private readonly IVideoAudioExtractor _extractor;
+    private readonly IVideoFrameExtractor _frameExtractor;
     private readonly IBatchSpeechTranscriptionService _transcription;
-    private readonly ITranscriptSummarizationService _summarization;
+    private readonly IVideoSummarizationService _summarization;
     private readonly ISummaryDocumentWriter _writer;
 
     private VideoSummaryRequest? _request;
@@ -22,11 +23,13 @@ public sealed class VideoSummaryWorkflowController : IAsyncDisposable
 
     public VideoSummaryWorkflowController(
         IVideoAudioExtractor extractor,
+        IVideoFrameExtractor frameExtractor,
         IBatchSpeechTranscriptionService transcription,
-        ITranscriptSummarizationService summarization,
+        IVideoSummarizationService summarization,
         ISummaryDocumentWriter writer)
     {
         _extractor = extractor;
+        _frameExtractor = frameExtractor;
         _transcription = transcription;
         _summarization = summarization;
         _writer = writer;
@@ -134,63 +137,100 @@ public sealed class VideoSummaryWorkflowController : IAsyncDisposable
                 "VideoSummary",
                 Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temporaryDirectory);
-            var audioPath = Path.Combine(temporaryDirectory, "audio.m4a");
+            var frameDirectory = Path.Combine(temporaryDirectory, "frames");
 
-            var extractionProgress = new Progress<double>(value => PublishProgress(
-                VideoSummaryStage.ExtractingAudio,
-                $"正在提取音轨… {value:P0}",
-                value));
-            PublishProgress(VideoSummaryStage.ExtractingAudio, "正在提取音轨…", 0);
-            await _extractor.ExtractAudioAsync(
+            var frameProgress = new Progress<VideoFrameExtractionProgress>(value =>
+            {
+                var mappedProgress = MapFrameExtractionProgress(value);
+                PublishProgress(
+                    mappedProgress.Stage,
+                    mappedProgress.Message,
+                    mappedProgress.Fraction);
+            });
+            PublishProgress(VideoSummaryStage.ExtractingFrames, "正在分析画面变化…");
+            var frames = await _frameExtractor.ExtractFramesAsync(
                 request.InputPath,
                 media,
-                audioPath,
-                extractionProgress,
+                frameDirectory,
+                request.SamplingPreset,
+                frameProgress,
                 cancellationToken);
 
-            var transcriptionProgress = new Progress<double?>(value =>
+            IReadOnlyList<TranscriptSegment> segments;
+            if (media.AudioStreamIndex is int)
             {
-                if (value is null || value > 0.5)
+                var audioPath = Path.Combine(temporaryDirectory, "audio.m4a");
+                var extractionProgress = new Progress<double>(value => PublishProgress(
+                    VideoSummaryStage.ExtractingAudio,
+                    $"正在提取音轨… {value:P0}",
+                    value));
+                PublishProgress(VideoSummaryStage.ExtractingAudio, "正在提取音轨…", 0);
+                await _extractor.ExtractAudioAsync(
+                    request.InputPath,
+                    media,
+                    audioPath,
+                    extractionProgress,
+                    cancellationToken);
+
+                var transcriptionProgress = new Progress<double?>(value =>
                 {
-                    PublishProgress(
-                        VideoSummaryStage.Transcribing,
-                        "正在等待百炼完成转写…");
-                }
-                else
-                {
-                    var uploadFraction = value.Value / 0.5;
-                    PublishProgress(
-                        VideoSummaryStage.Uploading,
-                        $"正在上传临时音频… {uploadFraction:P0}",
-                        uploadFraction);
-                }
-            });
-            PublishProgress(VideoSummaryStage.Uploading, "正在上传临时音频…");
-            var segments = await _transcription.TranscribeAsync(
-                audioPath,
-                transcriptionProgress,
-                cancellationToken);
+                    if (value is null || value > 0.5)
+                    {
+                        PublishProgress(
+                            VideoSummaryStage.Transcribing,
+                            "正在等待百炼完成转写…");
+                    }
+                    else
+                    {
+                        var uploadFraction = value.Value / 0.5;
+                        PublishProgress(
+                            VideoSummaryStage.Uploading,
+                            $"正在上传临时音频… {uploadFraction:P0}",
+                            uploadFraction);
+                    }
+                });
+                PublishProgress(VideoSummaryStage.Uploading, "正在上传临时音频…");
+                segments = await _transcription.TranscribeAsync(
+                    audioPath,
+                    transcriptionProgress,
+                    cancellationToken);
+            }
+            else
+            {
+                segments = [];
+                PublishProgress(VideoSummaryStage.Transcribing, "视频没有音轨，将仅分析画面", 1);
+            }
 
             var summarizationProgress = new Progress<double>(value => PublishProgress(
-                VideoSummaryStage.Summarizing,
-                $"正在整理内容… {value:P0}",
+                VideoSummaryStage.Analyzing,
+                $"正在分析画面与语音… {value:P0}",
                 value));
-            PublishProgress(VideoSummaryStage.Summarizing, "正在整理内容…", 0);
+            PublishProgress(VideoSummaryStage.Analyzing, "正在分析画面与语音…", 0);
+            var document = new VideoSummaryDocument(media, segments, frames);
             var summary = await _summarization.SummarizeAsync(
-                new TranscriptDocument(media, segments),
+                document,
                 summarizationProgress,
                 cancellationToken);
 
-            PublishProgress(VideoSummaryStage.Writing, "正在生成 Markdown 报告…", 0);
-            await _writer.WriteAsync(request.OutputPath, media, summary, cancellationToken);
-            PublishProgress(VideoSummaryStage.Writing, "Markdown 报告已生成", 1);
+            PublishProgress(VideoSummaryStage.Writing, "正在生成 Markdown 与代表画面…", 0);
+            var embeddedFrameCount = await _writer.WriteAsync(
+                request.OutputPath,
+                document,
+                summary,
+                cancellationToken);
+            PublishProgress(VideoSummaryStage.Writing, "Markdown 与代表画面已生成", 1);
 
             var result = new VideoSummaryResult(
                 Path.GetFullPath(request.OutputPath),
                 media,
                 summary,
-                segments.Count);
-            PublishState(VideoSummaryWorkflowState.Completed, "视频总结已完成", result);
+                segments.Count,
+                frames.Count,
+                embeddedFrameCount);
+            PublishState(
+                VideoSummaryWorkflowState.Completed,
+                $"视频总结已完成，分析 {frames.Count} 帧，报告保留 {embeddedFrameCount} 张代表画面",
+                result);
             return result;
         }
         catch (OperationCanceledException)
@@ -229,6 +269,36 @@ public sealed class VideoSummaryWorkflowController : IAsyncDisposable
         ProgressChanged?.Invoke(
             this,
             new VideoSummaryProgress(stage, message, fraction));
+    }
+
+    internal static VideoSummaryProgress MapFrameExtractionProgress(
+        VideoFrameExtractionProgress progress)
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+        var message = progress.Stage switch
+        {
+            VideoFrameExtractionStage.Scanning when progress.CandidateCount is int candidateCount
+                => $"检测到 {candidateCount} 个变化候选",
+            VideoFrameExtractionStage.Scanning => "正在分析画面变化…",
+            VideoFrameExtractionStage.Refining
+                when progress.CandidateCount is int candidateCount
+                    && progress.PlannedFrameCount is int plannedFrameCount
+                => $"检测到 {candidateCount} 个变化候选，计划抽取 {plannedFrameCount} 帧",
+            VideoFrameExtractionStage.Refining when progress.PlannedFrameCount is int plannedFrameCount
+                => $"计划抽取 {plannedFrameCount} 帧",
+            VideoFrameExtractionStage.Refining when progress.CandidateCount is int candidateCount
+                => $"正在筛选 {candidateCount} 个变化候选…",
+            VideoFrameExtractionStage.Refining => "正在筛选稳定关键帧…",
+            VideoFrameExtractionStage.Extracting when progress.PlannedFrameCount is int plannedFrameCount
+                => $"正在提取 {progress.CompletedFrameCount}/{plannedFrameCount} 张关键帧…",
+            VideoFrameExtractionStage.Extracting => "正在提取关键帧…",
+            _ => throw new ArgumentOutOfRangeException(nameof(progress))
+        };
+
+        return new VideoSummaryProgress(
+            VideoSummaryStage.ExtractingFrames,
+            message,
+            progress.Fraction);
     }
 
     private void PublishState(

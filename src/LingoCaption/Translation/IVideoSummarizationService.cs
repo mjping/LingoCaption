@@ -2,10 +2,10 @@ using LingoCaption.Models;
 
 namespace LingoCaption.Translation;
 
-public interface ITranscriptSummarizationService
+public interface IVideoSummarizationService
 {
     Task<StructuredVideoSummary> SummarizeAsync(
-        TranscriptDocument transcript,
+        VideoSummaryDocument document,
         IProgress<double>? progress = null,
         CancellationToken cancellationToken = default);
 }

@@ -20,7 +20,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel>
                     <TextBlock Text="视频总结" Style="{StaticResource PageTitleStyle}" />
-                    <TextBlock Text="选择本地视频，从音轨生成结构化中文 Markdown 报告"
+                    <TextBlock Text="选择本地视频，融合语音与画面生成带代表画面的中文 Markdown 报告"
                                Foreground="{StaticResource TextSecondaryBrush}"
                                Margin="0,5,0,0" />
                 </StackPanel>
@@ -44,6 +44,7 @@
                     PreviewDrop="VideoDropTarget_PreviewDrop">
                 <Grid>
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -87,7 +88,7 @@
                                 <TextBlock Text="将视频文件拖到这里"
                                            FontSize="17" FontWeight="SemiBold"
                                            Foreground="{StaticResource PrimaryBrush}" />
-                                <TextBlock Text="松开后仅选择文件；点击“开始总结”才会上传音轨"
+                                <TextBlock Text="松开后仅选择文件；点击“开始总结”才会上传音轨和关键帧"
                                            Foreground="{StaticResource TextSecondaryBrush}"
                                            FontSize="12" Margin="0,4,0,0" />
                                 <Border Background="White" BorderBrush="#DDE3F5"
@@ -132,11 +133,40 @@
                                 Content="选择文件夹" Style="{StaticResource SecondaryButton}"
                                 Click="SelectSaveDirectoryButton_Click" />
                     </Grid>
-                    <TextBlock Grid.Row="3"
-                               Text="处理时仅提取并上传音轨到阿里云百炼临时存储，不上传画面。取消本地任务后，已提交的云端转写可能继续运行至临时文件过期。"
+                    <Grid Grid.Row="3" Margin="0,16,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="300" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,24,0" VerticalAlignment="Center">
+                            <TextBlock Text="分析强度" FontWeight="SemiBold" />
+                            <TextBlock x:Name="SamplingPresetDescriptionText"
+                                       Text="在画面覆盖与处理成本之间平衡，适合大多数视频。"
+                                       Foreground="{StaticResource TextMutedBrush}"
+                                       FontSize="12" TextWrapping="Wrap"
+                                       Margin="0,5,0,0" />
+                        </StackPanel>
+                        <ComboBox x:Name="SamplingPresetBox" Grid.Column="1"
+                                  SelectedValuePath="Preset"
+                                  SelectionChanged="SamplingPresetBox_SelectionChanged"
+                                  VerticalAlignment="Center">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="1,2">
+                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding ChoiceSummary}"
+                                                   Foreground="{StaticResource TextMutedBrush}"
+                                                   FontSize="12" Margin="0,2,0,0" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </Grid>
+                    <TextBlock Grid.Row="4"
+                               Text="处理时会上传音轨和本地抽取的关键帧到阿里云百炼，但不会上传完整视频。报告会保留被引用的代表画面；取消后，已提交的云端转写可能继续运行至临时文件过期。"
                                Foreground="{StaticResource TextMutedBrush}" FontSize="12"
                                TextWrapping="Wrap" Margin="0,12,0,0" />
-                    <Border x:Name="DropHintBorder" Grid.RowSpan="4" Panel.ZIndex="10"
+                    <Border x:Name="DropHintBorder" Grid.RowSpan="5" Panel.ZIndex="10"
                             Visibility="Collapsed" IsHitTestVisible="False"
                             Background="#F2F6FF" BorderBrush="{StaticResource PrimaryBrush}"
                             BorderThickness="2" CornerRadius="10">
@@ -185,7 +215,7 @@
                             <ColumnDefinition Width="12" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="报告包含概述、核心要点、章节时间轴和结论，不附完整逐字稿。"
+                        <TextBlock Text="报告包含概述、核心要点、章节时间轴、代表画面和结论，不附完整逐字稿。"
                                    Foreground="{StaticResource TextMutedBrush}" FontSize="12"
                                    VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,18,0" />
                         <Button x:Name="CancelButton" Grid.Column="1" Content="取消任务"
@@ -214,6 +244,10 @@
                         <TextBlock x:Name="CompletedPathText" Text=""
                                    Foreground="{StaticResource TextSecondaryBrush}"
                                    TextTrimming="CharacterEllipsis" Margin="0,5,18,0" />
+                        <TextBlock x:Name="CompletedSummaryText" Text=""
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="12" TextWrapping="Wrap"
+                                   Margin="0,4,18,0" />
                     </StackPanel>
                     <Button Grid.Column="1" Content="打开报告" Style="{StaticResource PrimaryButton}"
                             Click="OpenReportButton_Click" />

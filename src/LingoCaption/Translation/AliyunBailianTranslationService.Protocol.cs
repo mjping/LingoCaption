@@ -197,8 +197,10 @@ public sealed partial class AliyunBailianTranslationService
                 var message = await socket.ReceiveAsync(cancellationToken);
                 if (message.MessageType == WebSocketMessageType.Close)
                 {
+                    var closeMessage = CreateRemoteCloseMessage(message);
+                    sessionUpdated.TrySetException(new InvalidOperationException(closeMessage));
                     sessionFinished.TrySetResult(true);
-                    ReportUnexpectedInterruption("阿里云百炼连接已被远端关闭");
+                    ReportUnexpectedInterruption(closeMessage);
                     return;
                 }
 
@@ -226,6 +228,24 @@ public sealed partial class AliyunBailianTranslationService
             sessionFinished.TrySetException(ex);
             ReportUnexpectedInterruption("阿里云百炼连接已中断");
         }
+    }
+
+    private string CreateRemoteCloseMessage(RealtimeWebSocketMessage message)
+    {
+        var detail = SanitizeProviderMessage(message.CloseStatusDescription ?? string.Empty);
+        if (detail.Contains("system capacity limits", StringComparison.OrdinalIgnoreCase))
+        {
+            return "阿里云百炼当前请求受限：服务容量暂时不足，请稍后重试。";
+        }
+
+        if (!string.IsNullOrWhiteSpace(detail))
+        {
+            return $"阿里云百炼连接已被远端关闭：{detail}";
+        }
+
+        return message.CloseStatus is WebSocketCloseStatus closeStatus
+            ? $"阿里云百炼连接已被远端关闭（{(int)closeStatus}）。"
+            : "阿里云百炼连接已被远端关闭。";
     }
 
     private void ReportUnexpectedInterruption(string message)

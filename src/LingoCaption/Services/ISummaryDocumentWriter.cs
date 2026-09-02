@@ -4,9 +4,9 @@ namespace LingoCaption.Services;
 
 public interface ISummaryDocumentWriter
 {
-    Task WriteAsync(
+    Task<int> WriteAsync(
         string outputPath,
-        VideoMediaInfo media,
+        VideoSummaryDocument document,
         StructuredVideoSummary summary,
         CancellationToken cancellationToken = default);
 }

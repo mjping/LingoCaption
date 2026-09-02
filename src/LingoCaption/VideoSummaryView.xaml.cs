@@ -14,6 +14,24 @@ public partial class VideoSummaryView : UserControl
     private static readonly HashSet<string> SupportedVideoExtensions = new(
         [".mp4", ".mkv", ".webm", ".mov", ".avi", ".wmv", ".flv", ".mpeg", ".mpg", ".m4v"],
         StringComparer.OrdinalIgnoreCase);
+    private static readonly IReadOnlyList<SamplingPresetChoice> SamplingPresets =
+    [
+        new(
+            VideoFrameSamplingPreset.Fast,
+            "快速",
+            "更少画面 · 最多 18 张/10 分钟",
+            "更少画面、处理更快，适合静态内容或快速预览。"),
+        new(
+            VideoFrameSamplingPreset.Balanced,
+            "均衡（推荐）",
+            "兼顾覆盖 · 最多 36 张/10 分钟",
+            "在画面覆盖与处理成本之间平衡，适合大多数视频。"),
+        new(
+            VideoFrameSamplingPreset.Detailed,
+            "精细",
+            "更多变化 · 最多 60 张/10 分钟",
+            "保留更多变化画面，适合课件、屏幕操作和快剪内容。")
+    ];
 
     private VideoSummaryWorkflowController? _controller;
     private VideoSummaryRequest? _request;
@@ -25,6 +43,9 @@ public partial class VideoSummaryView : UserControl
     public VideoSummaryView()
     {
         InitializeComponent();
+        SamplingPresetBox.ItemsSource = SamplingPresets;
+        SamplingPresetBox.SelectedValue = DefaultSamplingPreset;
+        UpdateSamplingPresetDescription();
         SetOutputDirectory(_outputDirectory);
     }
 
@@ -33,6 +54,8 @@ public partial class VideoSummaryView : UserControl
 
     public bool IsRunning => _controller?.IsRunning == true;
     public string OutputDirectory => _outputDirectory;
+    internal static VideoFrameSamplingPreset DefaultSamplingPreset
+        => VideoFrameSamplingPreset.Balanced;
 
     public void SetOutputDirectory(string directory)
     {
@@ -207,7 +230,7 @@ public partial class VideoSummaryView : UserControl
             }
 
             var outputPath = CreateAvailableOutputPath(fullPath);
-            _request = new VideoSummaryRequest(fullPath, outputPath);
+            _request = new VideoSummaryRequest(fullPath, outputPath, GetSelectedSamplingPreset());
             _controller?.SetRequest(_request);
             _result = null;
             SelectedFileText.Text = Path.GetFileName(fullPath);
@@ -218,7 +241,7 @@ public partial class VideoSummaryView : UserControl
             TaskProgressBar.IsIndeterminate = false;
             TaskProgressBar.Value = 0;
             ProgressValueText.Text = string.Empty;
-            ProgressMessageText.Text = "已就绪，开始后将提取音轨并上传到百炼";
+            ProgressMessageText.Text = "已就绪，开始后将提取音轨与关键帧并发送到百炼";
         }
         catch (Exception ex)
         {
@@ -309,6 +332,18 @@ public partial class VideoSummaryView : UserControl
         }
     }
 
+    private void SamplingPresetBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateSamplingPresetDescription();
+        if (_request is null || IsRunning)
+        {
+            return;
+        }
+
+        _request = _request with { SamplingPreset = GetSelectedSamplingPreset() };
+        _controller?.SetRequest(_request);
+    }
+
     private void Controller_ProgressChanged(object? sender, VideoSummaryProgress progress)
     {
         Dispatcher.BeginInvoke(() =>
@@ -346,6 +381,8 @@ public partial class VideoSummaryView : UserControl
                 _result = state.Result;
                 CompletedPathText.Text = state.Result.OutputPath;
                 CompletedPathText.ToolTip = state.Result.OutputPath;
+                CompletedSummaryText.Text =
+                    $"已分析 {state.Result.AnalyzedFrameCount} 张关键帧，报告保留 {state.Result.EmbeddedFrameCount} 张代表画面";
                 CompletedCard.Visibility = Visibility.Visible;
             }
 
@@ -366,6 +403,7 @@ public partial class VideoSummaryView : UserControl
         var isRunning = IsRunning;
         SelectVideoButton.IsEnabled = !isRunning && !_externalBusy;
         SelectSaveDirectoryButton.IsEnabled = !isRunning && !_externalBusy;
+        SamplingPresetBox.IsEnabled = !isRunning && !_externalBusy;
         UseDefaultSaveDirectoryButton.IsEnabled = !isRunning
             && !_externalBusy
             && !string.Equals(
@@ -374,6 +412,21 @@ public partial class VideoSummaryView : UserControl
                 StringComparison.OrdinalIgnoreCase);
         StartButton.IsEnabled = _request is not null && !isRunning && !_externalBusy;
         CancelButton.IsEnabled = isRunning;
+    }
+
+    private VideoFrameSamplingPreset GetSelectedSamplingPreset()
+    {
+        return SamplingPresetBox.SelectedValue is VideoFrameSamplingPreset preset
+            ? preset
+            : DefaultSamplingPreset;
+    }
+
+    private void UpdateSamplingPresetDescription()
+    {
+        SamplingPresetDescriptionText.Text = SamplingPresetBox.SelectedItem
+            is SamplingPresetChoice choice
+                ? choice.Description
+                : SamplingPresets[1].Description;
     }
 
     private void ChangeOutputDirectory(string directory)
@@ -402,12 +455,21 @@ public partial class VideoSummaryView : UserControl
     {
         var baseName = $"{Path.GetFileNameWithoutExtension(inputPath)}-总结";
         var outputPath = Path.Combine(_outputDirectory, $"{baseName}.md");
-        for (var copyNumber = 2; File.Exists(outputPath); copyNumber++)
+        for (var copyNumber = 2; OutputPackageExists(outputPath); copyNumber++)
         {
             outputPath = Path.Combine(_outputDirectory, $"{baseName} ({copyNumber}).md");
         }
 
         return outputPath;
+    }
+
+    private static bool OutputPackageExists(string outputPath)
+    {
+        var directory = Path.GetDirectoryName(outputPath) ?? string.Empty;
+        var assetsDirectory = Path.Combine(
+            directory,
+            $"{Path.GetFileNameWithoutExtension(outputPath)}.assets");
+        return File.Exists(outputPath) || Directory.Exists(assetsDirectory);
     }
 
     private static string GetExistingDirectory(string directory)
@@ -438,4 +500,10 @@ public partial class VideoSummaryView : UserControl
             MessageBox.Show(ex.Message, "无法打开文件", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
+
+    private sealed record SamplingPresetChoice(
+        VideoFrameSamplingPreset Preset,
+        string DisplayName,
+        string ChoiceSummary,
+        string Description);
 }
