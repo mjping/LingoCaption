@@ -158,6 +158,34 @@ public sealed class AliyunBailianTranslationServiceTests
     }
 
     [Fact]
+    public async Task StartAsync_CapacityCloseReportsProviderReasonWithoutWaitingForTimeout()
+    {
+        var connection = new FakeRealtimeWebSocketConnection
+        {
+            SessionUpdateCloseStatus = WebSocketCloseStatus.InternalServerError,
+            SessionUpdateCloseDescription =
+                "Too many requests. Your requests are being throttled due to system capacity limits. Please try again later."
+        };
+        await using var service = new AliyunBailianTranslationService(
+            CreateProviderOptions(),
+            new FakeRealtimeWebSocketConnectionFactory(connection));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.StartAsync(
+                new TranslationSessionOptions(
+                    TranslationSessionOptions.SessionMode.Caption,
+                    sourceLanguage: "zh",
+                    targetLanguage: null,
+                    requestSourceText: false),
+                cancellation.Token));
+
+        Assert.Contains("服务容量暂时不足", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("连接阿里云百炼超时", exception.Message, StringComparison.Ordinal);
+        Assert.False(service.IsRunning);
+    }
+
+    [Fact]
     public async Task SegmentSequence_RemainsMonotonicAcrossRestart()
     {
         var firstConnection = new FakeRealtimeWebSocketConnection();
@@ -249,6 +277,9 @@ public sealed class AliyunBailianTranslationServiceTests
         private readonly ConcurrentQueue<string> _sentMessages = new();
         private WebSocketState _state = WebSocketState.None;
 
+        public WebSocketCloseStatus? SessionUpdateCloseStatus { get; init; }
+        public string? SessionUpdateCloseDescription { get; init; }
+
         public WebSocketState State
         {
             get
@@ -281,7 +312,14 @@ public sealed class AliyunBailianTranslationServiceTests
             switch (ReadEventType(json))
             {
                 case "session.update":
-                    EnqueueJson("{\"type\":\"session.updated\"}");
+                    if (SessionUpdateCloseStatus is WebSocketCloseStatus closeStatus)
+                    {
+                        EnqueueClose(closeStatus, SessionUpdateCloseDescription);
+                    }
+                    else
+                    {
+                        EnqueueJson("{\"type\":\"session.updated\"}");
+                    }
                     break;
 
                 case "session.finish":
@@ -325,12 +363,16 @@ public sealed class AliyunBailianTranslationServiceTests
                 Encoding.UTF8.GetBytes(json)));
         }
 
-        public void EnqueueClose()
+        public void EnqueueClose(
+            WebSocketCloseStatus? closeStatus = null,
+            string? closeStatusDescription = null)
         {
             SetState(WebSocketState.CloseReceived);
             _incoming.Writer.TryWrite(new RealtimeWebSocketMessage(
                 WebSocketMessageType.Close,
-                ReadOnlyMemory<byte>.Empty));
+                ReadOnlyMemory<byte>.Empty,
+                closeStatus,
+                closeStatusDescription));
         }
 
         private void SetState(WebSocketState state)

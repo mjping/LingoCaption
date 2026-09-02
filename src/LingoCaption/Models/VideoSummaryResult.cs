@@ -5,4 +5,6 @@ public sealed record VideoSummaryResult(
     string OutputPath,
     VideoMediaInfo Media,
     StructuredVideoSummary Summary,
-    int TranscriptSegmentCount);
+    int TranscriptSegmentCount,
+    int AnalyzedFrameCount,
+    int EmbeddedFrameCount);

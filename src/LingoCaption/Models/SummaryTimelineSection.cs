@@ -5,4 +5,5 @@ public sealed record SummaryTimelineSection(
     TimeSpan Start,
     TimeSpan End,
     string Heading,
-    string Summary);
+    string Summary,
+    string RepresentativeFrameId);

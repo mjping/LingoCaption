@@ -118,10 +118,11 @@ public partial class MainWindow : Window
         };
         _videoSummaryController = new VideoSummaryWorkflowController(
             new FfmpegVideoAudioExtractor(),
+            new FfmpegVideoFrameExtractor(),
             new AliyunBatchSpeechTranscriptionService(
                 videoSummaryOptions,
                 _videoSummaryHttpClient),
-            new AliyunTranscriptSummarizationService(
+            new AliyunVideoSummarizationService(
                 videoSummaryOptions,
                 _videoSummaryHttpClient),
             new MarkdownSummaryDocumentWriter());

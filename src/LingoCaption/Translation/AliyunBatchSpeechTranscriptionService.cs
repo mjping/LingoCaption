@@ -108,11 +108,6 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         var resultUrl = await WaitForResultAsync(taskId, cancellationToken);
         var json = await DownloadResultAsync(resultUrl, cancellationToken);
         var segments = ParseTranscript(json);
-        if (segments.Count == 0)
-        {
-            throw new InvalidOperationException("视频音轨中没有识别到可总结的语音内容。");
-        }
-
         progress?.Report(1);
         return segments;
     }

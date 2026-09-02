@@ -6,54 +6,92 @@ namespace LingoCaption.Tests;
 public sealed class MarkdownSummaryDocumentWriterTests
 {
     [Fact]
-    public void RenderMarkdown_ContainsFixedSectionsAndEscapedContent()
+    public void RenderMarkdown_IncludesMultimodalNoticeStatisticsAndRepresentativeFrame()
     {
-        var media = new VideoMediaInfo(
-            "课程_[一].mp4",
-            "mov,mp4",
-            TimeSpan.FromSeconds(90),
-            2 * 1024 * 1024,
-            1);
+        var document = new VideoSummaryDocument(
+            CreateMedia(),
+            [new TranscriptSegment(TimeSpan.Zero, TimeSpan.FromSeconds(5), "zh", "内容")],
+            [new VideoFrame("frame-0001", TimeSpan.FromSeconds(5), "unused.jpg")]);
         var summary = new StructuredVideoSummary(
             "课程 *总结*",
-            "这是概述。",
-            ["要点一", "要点二"],
-            [new SummaryTimelineSection(
-                TimeSpan.FromSeconds(5),
-                TimeSpan.FromSeconds(65),
-                "主题一",
-                "章节内容")],
-            "这是结论。");
+            "概述",
+            ["要点"],
+            [
+                new SummaryTimelineSection(
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(5),
+                    "章节",
+                    "内容",
+                    "frame-0001")
+            ],
+            "结论");
 
-        var markdown = MarkdownSummaryDocumentWriter.RenderMarkdown(media, summary);
+        var markdown = MarkdownSummaryDocumentWriter.RenderMarkdown(
+            document,
+            summary,
+            new Dictionary<string, string>
+            {
+                ["frame-0001"] = "video.assets/00-00-05-frame-0001.jpg"
+            });
 
         Assert.Contains("# 课程 \\*总结\\*", markdown, StringComparison.Ordinal);
-        Assert.Contains("## 处理说明", markdown, StringComparison.Ordinal);
-        Assert.Contains("## 内容概述", markdown, StringComparison.Ordinal);
-        Assert.Contains("## 核心要点", markdown, StringComparison.Ordinal);
-        Assert.Contains("### [00:00:05–00:01:05] 主题一", markdown, StringComparison.Ordinal);
-        Assert.Contains("## 结论", markdown, StringComparison.Ordinal);
-        Assert.Contains("未分析画面", markdown, StringComparison.Ordinal);
-        Assert.Contains("课程\\_\\[一\\].mp4", markdown, StringComparison.Ordinal);
+        Assert.Contains("语音转写与稀疏关键帧", markdown, StringComparison.Ordinal);
+        Assert.Contains("- 语音转写片段：1 个", markdown, StringComparison.Ordinal);
+        Assert.Contains("- 分析关键帧：1 张", markdown, StringComparison.Ordinal);
+        Assert.Contains("### [00:00:05] 章节", markdown, StringComparison.Ordinal);
+        Assert.Contains("![代表画面 00:00:05](video.assets/", markdown, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task WriteAsync_OverwritesOnlyAfterCompleteTemporaryWrite()
+    public async Task WriteAsync_CopiesOnlyDistinctReferencedFrames()
     {
-        var directory = Path.Combine(Path.GetTempPath(), $"LingoCaption-Test-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(directory);
-        var outputPath = Path.Combine(directory, "报告.md");
+        var directory = CreateTemporaryDirectory();
         try
         {
-            await File.WriteAllTextAsync(outputPath, "旧报告");
-            var writer = new MarkdownSummaryDocumentWriter();
+            var firstPath = Path.Combine(directory, "source-1.jpg");
+            var unusedPath = Path.Combine(directory, "source-2.jpg");
+            await File.WriteAllBytesAsync(firstPath, [1, 2, 3]);
+            await File.WriteAllBytesAsync(unusedPath, [4, 5, 6]);
+            var document = new VideoSummaryDocument(
+                CreateMedia(),
+                [],
+                [
+                    new VideoFrame("frame-0001", TimeSpan.FromSeconds(5), firstPath),
+                    new VideoFrame("frame-0002", TimeSpan.FromSeconds(10), unusedPath)
+                ]);
+            var summary = new StructuredVideoSummary(
+                "标题",
+                "概述",
+                ["要点"],
+                [
+                    new SummaryTimelineSection(
+                        TimeSpan.FromSeconds(5),
+                        TimeSpan.FromSeconds(5),
+                        "一",
+                        "内容",
+                        "frame-0001"),
+                    new SummaryTimelineSection(
+                        TimeSpan.FromSeconds(5),
+                        TimeSpan.FromSeconds(5),
+                        "二",
+                        "内容",
+                        "frame-0001")
+                ],
+                "结论");
+            var outputPath = Path.Combine(directory, "视频 总结.md");
 
-            await writer.WriteAsync(outputPath, CreateMedia(), CreateSummary());
+            var count = await new MarkdownSummaryDocumentWriter().WriteAsync(
+                outputPath,
+                document,
+                summary);
 
-            var content = await File.ReadAllTextAsync(outputPath);
-            Assert.Contains("# 标题", content, StringComparison.Ordinal);
-            Assert.DoesNotContain("旧报告", content, StringComparison.Ordinal);
-            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+            Assert.Equal(1, count);
+            Assert.True(File.Exists(outputPath));
+            var assets = Path.Combine(directory, "视频 总结.assets");
+            var asset = Assert.Single(Directory.GetFiles(assets));
+            Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(asset));
+            var markdown = await File.ReadAllTextAsync(outputPath);
+            Assert.Contains("%E8%A7%86%E9%A2%91%20%E6%80%BB%E7%BB%93.assets/", markdown, StringComparison.Ordinal);
         }
         finally
         {
@@ -62,62 +100,105 @@ public sealed class MarkdownSummaryDocumentWriterTests
     }
 
     [Fact]
-    public async Task WriteAsync_CreatesMissingOutputDirectory()
+    public async Task WriteAsync_RejectsExistingAssetsDirectoryWithoutOverwritingIt()
     {
-        var testDirectory = Path.Combine(
-            Path.GetTempPath(),
-            $"LingoCaption-Test-{Guid.NewGuid():N}");
-        var outputDirectory = Path.Combine(testDirectory, "LingoCaption");
-        var outputPath = Path.Combine(outputDirectory, "报告.md");
+        var directory = CreateTemporaryDirectory();
         try
         {
-            Assert.False(Directory.Exists(outputDirectory));
+            var framePath = Path.Combine(directory, "frame.jpg");
+            await File.WriteAllBytesAsync(framePath, [1]);
+            var assetsPath = Path.Combine(directory, "report.assets");
+            Directory.CreateDirectory(assetsPath);
+            var sentinel = Path.Combine(assetsPath, "keep.txt");
+            await File.WriteAllTextAsync(sentinel, "keep");
 
-            await new MarkdownSummaryDocumentWriter().WriteAsync(
-                outputPath,
-                CreateMedia(),
-                CreateSummary());
+            var error = await Assert.ThrowsAsync<IOException>(() =>
+                new MarkdownSummaryDocumentWriter().WriteAsync(
+                    Path.Combine(directory, "report.md"),
+                    CreateDocument(framePath),
+                    CreateSummary()));
 
-            Assert.True(Directory.Exists(outputDirectory));
-            Assert.True(File.Exists(outputPath));
+            Assert.Contains("资源目录已存在", error.Message, StringComparison.Ordinal);
+            Assert.Equal("keep", await File.ReadAllTextAsync(sentinel));
         }
         finally
         {
-            if (Directory.Exists(testDirectory))
-            {
-                Directory.Delete(testDirectory, recursive: true);
-            }
+            Directory.Delete(directory, recursive: true);
         }
     }
 
     [Fact]
-    public async Task WriteAsync_PreCancelledTokenPreservesExistingReport()
+    public async Task WriteAsync_RollsBackAssetsWhenMarkdownCommitFails()
     {
-        var directory = Path.Combine(Path.GetTempPath(), $"LingoCaption-Test-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(directory);
-        var outputPath = Path.Combine(directory, "报告.md");
+        var directory = CreateTemporaryDirectory();
         try
         {
-            await File.WriteAllTextAsync(outputPath, "旧报告");
-            var writer = new MarkdownSummaryDocumentWriter();
+            var framePath = Path.Combine(directory, "frame.jpg");
+            await File.WriteAllBytesAsync(framePath, [1]);
+            var invalidOutputPath = Path.Combine(directory, "report.md");
+            Directory.CreateDirectory(invalidOutputPath);
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                new MarkdownSummaryDocumentWriter().WriteAsync(
+                    invalidOutputPath,
+                    CreateDocument(framePath),
+                    CreateSummary()));
+
+            Assert.False(Directory.Exists(Path.Combine(directory, "report.assets")));
+            Assert.Empty(Directory.GetDirectories(directory, ".report.*.tmp"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task WriteAsync_CancellationLeavesNoOutputOrAssets()
+    {
+        var directory = CreateTemporaryDirectory();
+        try
+        {
+            var framePath = Path.Combine(directory, "frame.jpg");
+            await File.WriteAllBytesAsync(framePath, new byte[1024]);
+            var outputPath = Path.Combine(directory, "cancelled.md");
             using var cancellation = new CancellationTokenSource();
             cancellation.Cancel();
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => writer.WriteAsync(outputPath, CreateMedia(), CreateSummary(), cancellation.Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                new MarkdownSummaryDocumentWriter().WriteAsync(
+                    outputPath,
+                    CreateDocument(framePath),
+                    CreateSummary(),
+                    cancellation.Token));
 
-            Assert.Equal("旧报告", await File.ReadAllTextAsync(outputPath));
-            Assert.Empty(Directory.GetFiles(directory, "*.tmp"));
+            Assert.False(File.Exists(outputPath));
+            Assert.False(Directory.Exists(Path.Combine(directory, "cancelled.assets")));
+            Assert.Empty(Directory.GetDirectories(directory, ".cancelled.*.tmp"));
         }
         finally
         {
             Directory.Delete(directory, recursive: true);
         }
+    }
+
+    private static VideoSummaryDocument CreateDocument(string framePath)
+    {
+        return new VideoSummaryDocument(
+            CreateMedia(),
+            [],
+            [new VideoFrame("frame-0001", TimeSpan.FromSeconds(5), framePath)]);
     }
 
     private static VideoMediaInfo CreateMedia()
     {
-        return new VideoMediaInfo("视频.mp4", "mov,mp4", TimeSpan.FromMinutes(1), 100, 1);
+        return new VideoMediaInfo(
+            "视频.mp4",
+            "mov,mp4",
+            TimeSpan.FromMinutes(1),
+            100,
+            0,
+            1);
     }
 
     private static StructuredVideoSummary CreateSummary()
@@ -126,7 +207,21 @@ public sealed class MarkdownSummaryDocumentWriterTests
             "标题",
             "概述",
             ["要点"],
-            [new SummaryTimelineSection(TimeSpan.Zero, TimeSpan.FromSeconds(5), "章节", "内容")],
+            [
+                new SummaryTimelineSection(
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(5),
+                    "章节",
+                    "内容",
+                    "frame-0001")
+            ],
             "结论");
+    }
+
+    private static string CreateTemporaryDirectory()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"LingoCaptionWriter-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        return directory;
     }
 }

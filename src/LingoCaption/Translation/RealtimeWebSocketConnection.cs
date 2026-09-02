@@ -7,7 +7,9 @@ namespace LingoCaption.Translation;
 /// <summary>完整的 WebSocket 消息；连接实现负责拼接底层分片。</summary>
 internal readonly record struct RealtimeWebSocketMessage(
     WebSocketMessageType MessageType,
-    ReadOnlyMemory<byte> Payload);
+    ReadOnlyMemory<byte> Payload,
+    WebSocketCloseStatus? CloseStatus = null,
+    string? CloseStatusDescription = null);
 
 internal interface IRealtimeWebSocketConnection : IDisposable
 {
@@ -98,7 +100,9 @@ internal sealed class RealtimeWebSocketConnection : IRealtimeWebSocketConnection
 
         return new RealtimeWebSocketMessage(
             result.MessageType,
-            message.GetBuffer().AsMemory(0, checked((int)message.Length)));
+            message.GetBuffer().AsMemory(0, checked((int)message.Length)),
+            _socket.CloseStatus,
+            _socket.CloseStatusDescription);
     }
 
     public Task CloseOutputAsync(

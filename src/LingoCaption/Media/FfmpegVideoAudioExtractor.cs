@@ -58,6 +58,11 @@ public sealed class FfmpegVideoAudioExtractor : IVideoAudioExtractor
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(media);
+        if (media.AudioStreamIndex is not int audioStreamIndex)
+        {
+            throw new InvalidOperationException("所选视频不包含可用音轨。");
+        }
+
         EnsureToolsExist();
         var outputDirectory = Path.GetDirectoryName(Path.GetFullPath(outputPath))
             ?? throw new InvalidOperationException("无法确定临时音频目录。");
@@ -68,7 +73,7 @@ public sealed class FfmpegVideoAudioExtractor : IVideoAudioExtractor
         {
             "-nostdin", "-hide_banner", "-v", "error", "-y",
             "-i", Path.GetFullPath(inputPath),
-            "-map", $"0:{media.AudioStreamIndex}",
+            "-map", $"0:{audioStreamIndex}",
             "-vn",
             "-af", "aresample=16000:async=1:first_pts=0",
             "-ar", "16000",
@@ -137,11 +142,11 @@ public sealed class FfmpegVideoAudioExtractor : IVideoAudioExtractor
             throw new InvalidOperationException("视频时长不能超过 12 小时。");
         }
 
-        var audioStreams = root.TryGetProperty("streams", out var streams)
+        var mediaStreams = root.TryGetProperty("streams", out var streams)
             ? streams.EnumerateArray()
-                .Where(stream => ReadString(stream, "codec_type") == "audio")
                 .Select(stream => new
                 {
+                    Type = ReadString(stream, "codec_type"),
                     Index = stream.GetProperty("index").GetInt32(),
                     IsDefault = stream.TryGetProperty("disposition", out var disposition)
                                 && disposition.TryGetProperty("default", out var isDefault)
@@ -149,19 +154,24 @@ public sealed class FfmpegVideoAudioExtractor : IVideoAudioExtractor
                 })
                 .ToArray()
             : [];
-        if (audioStreams.Length == 0)
+        var videoStreams = mediaStreams.Where(stream => stream.Type == "video").ToArray();
+        if (videoStreams.Length == 0)
         {
-            throw new InvalidOperationException("所选视频不包含可用音轨。");
+            throw new InvalidOperationException("所选文件不包含可分析的视频画面。");
         }
 
-        var selectedAudio = audioStreams.FirstOrDefault(stream => stream.IsDefault) ?? audioStreams[0];
+        var audioStreams = mediaStreams.Where(stream => stream.Type == "audio").ToArray();
+        var selectedVideo = videoStreams.FirstOrDefault(stream => stream.IsDefault) ?? videoStreams[0];
+        var selectedAudio = audioStreams.FirstOrDefault(stream => stream.IsDefault)
+                            ?? audioStreams.FirstOrDefault();
         var fileInfo = new FileInfo(inputPath);
         return new VideoMediaInfo(
             fileInfo.Name,
             ReadString(format, "format_name"),
             duration,
             fileInfo.Exists ? fileInfo.Length : ReadInt64(format, "size"),
-            selectedAudio.Index);
+            selectedVideo.Index,
+            selectedAudio?.Index);
     }
 
     internal static bool TryReadProgress(string line, TimeSpan duration, out double fraction)
