@@ -24,13 +24,15 @@ public sealed record TranslationSessionOptions
         string sourceLanguage,
         string? targetLanguage,
         bool requestSourceText,
-        VadPreset vadPreset = VadPreset.Balanced)
+        VadPreset vadPreset = VadPreset.Balanced,
+        SubtitleInputMode inputMode = SubtitleInputMode.Auto)
     {
         Mode = mode;
         SourceLanguage = sourceLanguage;
         TargetLanguage = targetLanguage;
         RequestSourceText = requestSourceText;
         VoiceActivityDetectionPreset = vadPreset;
+        InputMode = inputMode;
     }
 
     public SessionMode Mode { get; }
@@ -38,6 +40,7 @@ public sealed record TranslationSessionOptions
     public string? TargetLanguage { get; }
     public bool RequestSourceText { get; }
     public VadPreset VoiceActivityDetectionPreset { get; }
+    public SubtitleInputMode InputMode { get; }
 
     public bool ShouldLockDetectedSourceLanguage => string.Equals(
         SourceLanguage,

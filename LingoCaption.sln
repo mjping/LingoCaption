@@ -6,6 +6,12 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LingoCaption", "src\LingoCa
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LingoCaption.Tests", "tests\LingoCaption.Tests\LingoCaption.Tests.csproj", "{3F0865B1-B01B-4CCC-B5EC-B662AE9923E9}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{827E0CD3-B72D-47B6-A68D-7590B98EB39B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LingoCaption.BrowserProtocol", "src\LingoCaption.BrowserProtocol\LingoCaption.BrowserProtocol.csproj", "{6C93B52E-012A-45FE-960A-7F8AD3A6EF5C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LingoCaption.NativeHost", "src\LingoCaption.NativeHost\LingoCaption.NativeHost.csproj", "{31C944CF-DE4B-44C3-AAF6-4A7B790D592A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -20,5 +26,20 @@ Global
 		{3F0865B1-B01B-4CCC-B5EC-B662AE9923E9}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{3F0865B1-B01B-4CCC-B5EC-B662AE9923E9}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{3F0865B1-B01B-4CCC-B5EC-B662AE9923E9}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6C93B52E-012A-45FE-960A-7F8AD3A6EF5C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6C93B52E-012A-45FE-960A-7F8AD3A6EF5C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6C93B52E-012A-45FE-960A-7F8AD3A6EF5C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6C93B52E-012A-45FE-960A-7F8AD3A6EF5C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{31C944CF-DE4B-44C3-AAF6-4A7B790D592A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{31C944CF-DE4B-44C3-AAF6-4A7B790D592A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{31C944CF-DE4B-44C3-AAF6-4A7B790D592A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{31C944CF-DE4B-44C3-AAF6-4A7B790D592A}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{6C93B52E-012A-45FE-960A-7F8AD3A6EF5C} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{31C944CF-DE4B-44C3-AAF6-4A7B790D592A} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

@@ -75,7 +75,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel>
                     <TextBlock Text="字幕工作台" Style="{StaticResource PageTitleStyle}" />
-                    <TextBlock Text="选择工作模式，开始捕获电脑正在播放的声音"
+                    <TextBlock Text="优先读取浏览器字幕，或翻译电脑正在播放的声音"
                                Foreground="{StaticResource TextSecondaryBrush}" Margin="0,5,0,0" />
                 </StackPanel>
                 <Border x:Name="StatusBadge" Grid.Column="1" Style="{StaticResource StatusBadgeStyle}"
@@ -95,6 +95,17 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
                     <StackPanel Margin="0,0,0,14">
+                        <TextBlock Text="字幕来源" Style="{StaticResource SectionTitleStyle}" />
+                        <ComboBox x:Name="InputModeBox" SelectedIndex="0" Margin="0,10,0,8"
+                                  SelectionChanged="InputModeBox_SelectionChanged">
+                            <ComboBoxItem Content="自动优先字幕" />
+                            <ComboBoxItem Content="仅浏览器字幕" />
+                            <ComboBoxItem Content="系统音频" />
+                        </ComboBox>
+                        <TextBlock x:Name="BrowserSourceText" Text="在 Chrome / Edge 配套扩展中绑定视频；自动模式下字幕不可用时回退系统音频。"
+                                   TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6" />
+                        <TextBlock x:Name="BrowserDiagnosticsText" Text="尚未绑定视频"
+                                   TextWrapping="Wrap" Foreground="{StaticResource TextMutedBrush}" FontSize="12" Margin="0,0,0,16" />
                         <TextBlock Text="工作模式" Style="{StaticResource SectionTitleStyle}" />
                         <TextBlock x:Name="ModeDescriptionText"
                                    Text="翻译为目标语言，可选择是否同时请求原文。"
@@ -110,7 +121,7 @@
                                      Style="{StaticResource ModeCardStyle}" Click="ModeButton_Click">
                             <StackPanel>
                                 <TextBlock Text="实时翻译" FontSize="15" FontWeight="SemiBold" />
-                                <TextBlock Text="将系统声音翻译成所选语言" TextWrapping="Wrap"
+                                <TextBlock Text="将字幕或系统声音翻译成所选语言" TextWrapping="Wrap"
                                            Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,5,0,0" />
                             </StackPanel>
                         </RadioButton>
@@ -118,7 +129,7 @@
                                      Style="{StaticResource ModeCardStyle}" Click="ModeButton_Click">
                             <StackPanel>
                                 <TextBlock Text="实时字幕" FontSize="15" FontWeight="SemiBold" />
-                                <TextBlock Text="直接显示所听到的语音内容" TextWrapping="Wrap"
+                                <TextBlock Text="显示浏览器字幕或语音识别内容" TextWrapping="Wrap"
                                            Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,5,0,0" />
                             </StackPanel>
                         </RadioButton>
@@ -152,7 +163,7 @@
                 </Grid>
             </Border>
 
-            <Border Grid.Row="3" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+            <Border x:Name="VadSettingsCard" Grid.Row="3" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -204,7 +215,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <CheckBox x:Name="ShowSourceCheckBox" Content="同时显示识别原文"
+                            <CheckBox x:Name="ShowSourceCheckBox" Content="同时显示原文"
                                       Margin="0,0,0,14" Click="ShowSourceCheckBox_Click" />
                             <Grid>
                                 <Grid.ColumnDefinitions>

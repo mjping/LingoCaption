@@ -175,16 +175,16 @@ public partial class OverlayWindow : Window
         ClearSubtitleCore(resetSegmentState: true);
     }
 
-    public void ShowSession()
+    public void ShowSession(string status = "正在监听系统声音…")
     {
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.BeginInvoke(ShowSession);
+            Dispatcher.BeginInvoke(() => ShowSession(status));
             return;
         }
 
         ClearSubtitleCore(resetSegmentState: true);
-        _primaryTextPresenter.ShowStableText("正在监听系统声音…");
+        _primaryTextPresenter.ShowStableText(status);
         SubtitlePanel.Opacity = 0.86;
         SubtitlePanel.Visibility = Visibility.Visible;
         ShowOverlay();

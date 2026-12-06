@@ -5,6 +5,8 @@ LingoCaption 是一个 Windows 11 桌面应用 MVP：既可以捕获电脑正在
 ## 已实现
 
 - WASAPI 系统回环音频捕获，不需要“立体声混音”设备
+- 浏览器字幕优先：Chrome / Edge 扩展读取标准文本轨及四个站点的字幕数据或字幕区域，按视频进度显示；不可用时自动回退系统音频
+- 浏览器文本翻译使用独立配置的 `qwen-mt-flash`，支持提前翻译、会话缓存、暂停/跳转同步及手动选轨；选择目标语言轨直接显示
 - 实时翻译：使用 `qwen3.5-livetranslate-flash-realtime` 输出目标语言字幕
 - 实时字幕：使用 `qwen3-asr-flash-realtime` 直接输出语音识别结果
 - 翻译原文默认关闭；单语自动检测仅首段临时请求，开启后才持续请求并显示识别原文
@@ -55,6 +57,8 @@ dotnet restore .\LingoCaption.sln
 dotnet run --project .\src\LingoCaption\LingoCaption.csproj
 ```
 
+浏览器字幕需要另外加载扩展并注册当前用户的桥接进程。按[浏览器字幕安装与验收说明](docs/browser-subtitles.md)配置后，先在扩展中绑定视频，再在桌面选择“自动优先字幕”或“仅浏览器字幕”开始会话。切换标签页不会改变绑定对象。“系统音频”保留原有语音链路。四个站点已经提供适配代码，真实站点兼容性仍以文档中的验证状态为准。
+
 ## 测试
 
 ```powershell
@@ -78,11 +82,15 @@ dotnet test .\LingoCaption.sln
 ## 项目结构
 
 - `Audio`：WASAPI 捕获
+- `Browser`：当前用户命名管道字幕来源
 - `Translation`：可替换的语音字幕接口和阿里云百炼翻译/识别实现
 - `Media`：FFmpeg 视频探测、音轨提取与关键帧采样
 - `Services`：会话协调、应用配置与用户偏好持久化
 - `Models`：配置、语言和字幕数据
 - `OverlayWindow`：透明字幕窗口
 - `tests/LingoCaption.Tests`：分页、流式协议和断线重连测试
+- `src/LingoCaption.BrowserProtocol`：扩展/桥接/桌面共享的版本化字幕消息和帧协议
+- `src/LingoCaption.NativeHost`：Native Messaging 独立桥接进程
+- `browser-extension`：Manifest V3 扩展、站点适配器和浏览器测试
 
 完整的组件关系、实时数据流和生命周期说明见[项目架构](docs/architecture.md)。

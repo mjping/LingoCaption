@@ -6,7 +6,9 @@ namespace LingoCaption.Services;
 internal sealed class SubtitleHistory
 {
     private readonly object _sync = new();
-    private readonly SortedDictionary<long, SubtitleUpdate> _latestUpdates = [];
+    private readonly SortedDictionary<(long Epoch, long Sequence), SubtitleUpdate> _latestUpdates = [];
+    private readonly Dictionary<(string Media, string Cue), TimedSubtitleFrame> _timedUpdates = [];
+    private readonly Dictionary<(string Media, string Cue), (long Epoch, long Sequence)> _timedOrder = [];
 
     public bool HasCopyableSubtitles
     {
@@ -14,23 +16,23 @@ internal sealed class SubtitleHistory
         {
             lock (_sync)
             {
-                return _latestUpdates.Values.Any(HasCopyableText);
+                return _latestUpdates.Values.Any(HasCopyableText) || _timedUpdates.Count > 0;
             }
         }
     }
 
-    public void Update(SubtitleUpdate update)
+    public void Update(SubtitleUpdate update, long epoch = 0)
     {
         lock (_sync)
         {
-            if (_latestUpdates.TryGetValue(update.SegmentSequence, out var existing)
+            if (_latestUpdates.TryGetValue((epoch, update.SegmentSequence), out var existing)
                 && existing.IsFinal
                 && !update.IsFinal)
             {
                 return;
             }
 
-            _latestUpdates[update.SegmentSequence] = update;
+            _latestUpdates[(epoch, update.SegmentSequence)] = update;
         }
     }
 
@@ -39,21 +41,34 @@ internal sealed class SubtitleHistory
         lock (_sync)
         {
             _latestUpdates.Clear();
+            _timedUpdates.Clear();
+            _timedOrder.Clear();
         }
     }
 
     public string CreateCopyText()
     {
-        SubtitleUpdate[] updates;
         lock (_sync)
         {
-            updates = _latestUpdates.Values
-                .Where(HasCopyableText)
-                .ToArray();
+            var audio = _latestUpdates.Where(pair => HasCopyableText(pair.Value))
+                .Select(pair => (Order: pair.Key, Text: FormatCopyBlock(pair.Value)));
+            var timed = _timedUpdates.Select(pair => (Order: _timedOrder[pair.Key], Text:
+                string.IsNullOrWhiteSpace(pair.Value.SecondaryText) ? pair.Value.PrimaryText
+                    : $"原文：{pair.Value.SecondaryText}{Environment.NewLine}译文：{pair.Value.PrimaryText}"));
+            return string.Join($"{Environment.NewLine}{Environment.NewLine}",
+                audio.Concat(timed).OrderBy(item => item.Order).Select(item => item.Text));
         }
+    }
 
-        var blocks = updates.Select(FormatCopyBlock);
-        return string.Join($"{Environment.NewLine}{Environment.NewLine}", blocks);
+    public void UpdateTimed(TimedSubtitleFrame frame, long epoch = 0)
+    {
+        if (string.IsNullOrWhiteSpace(frame.PrimaryText)) return;
+        lock (_sync)
+        {
+            var key = (frame.MediaId, frame.CueId);
+            if (!_timedOrder.ContainsKey(key)) _timedOrder[key] = (epoch, _timedOrder.Count);
+            _timedUpdates[key] = frame;
+        }
     }
 
     private static bool HasCopyableText(SubtitleUpdate update)
