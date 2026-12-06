@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using LingoCaption.Audio;
+using LingoCaption.Browser;
 using LingoCaption.Media;
 using LingoCaption.Models;
 using LingoCaption.Services;
@@ -64,6 +65,8 @@ public partial class MainWindow : Window
     private readonly TranslationSessionController _controller;
     private readonly VideoSummaryWorkflowController _videoSummaryController;
     private readonly HttpClient _videoSummaryHttpClient;
+    private readonly HttpClient _textHttpClient = new() { Timeout = Timeout.InfiniteTimeSpan };
+    private long _displayOutputVersion = -1;
     private readonly string? _configurationError;
     private readonly SubtitleHistory _subtitleHistory = new();
     private OverlayWindow? _overlay;
@@ -77,16 +80,19 @@ public partial class MainWindow : Window
         // 配置错误延迟到用户启动会话时展示，使主窗口仍可正常打开。
         AliyunBailianOptions providerOptions;
         AliyunVideoSummaryOptions videoSummaryOptions;
+        AliyunTextTranslationOptions textTranslationOptions;
         try
         {
             var configuration = new ApplicationConfigurationService();
             providerOptions = configuration.LoadAliyunBailianOptions();
             videoSummaryOptions = configuration.LoadAliyunVideoSummaryOptions();
+            textTranslationOptions = configuration.LoadAliyunTextTranslationOptions();
         }
         catch (InvalidOperationException ex)
         {
             providerOptions = new AliyunBailianOptions();
             videoSummaryOptions = new AliyunVideoSummaryOptions();
+            textTranslationOptions = new AliyunTextTranslationOptions();
             _configurationError = ex.Message;
         }
 
@@ -106,11 +112,15 @@ public partial class MainWindow : Window
         // UI 只在组合入口选择具体实现，后续交互全部通过控制器与抽象接口完成。
         _controller = new TranslationSessionController(
             new SystemLoopbackCaptureService(),
-            new AliyunBailianTranslationService(providerOptions));
+            new AliyunBailianTranslationService(providerOptions),
+            new NamedPipeBrowserSubtitleSource(),
+            new AliyunTextTranslationService(textTranslationOptions, _textHttpClient));
         _controller.SubtitleUpdated += Controller_SubtitleUpdated;
         _controller.StatusChanged += Controller_StatusChanged;
         _controller.StatisticsUpdated += Controller_StatisticsUpdated;
         _controller.SessionStateChanged += Controller_SessionStateChanged;
+        _controller.TimedSubtitleUpdated += Controller_TimedSubtitleUpdated;
+        _controller.BrowserDiagnosticsUpdated += Controller_BrowserDiagnosticsUpdated;
 
         _videoSummaryHttpClient = new HttpClient
         {
@@ -139,6 +149,7 @@ public partial class MainWindow : Window
         VadPresetBox.ItemsSource = VadPresets;
 
         var settings = _settingsService.Load();
+        InputModeBox.SelectedIndex = (int)settings.InputMode;
         SourceLanguageBox.SelectedValue = settings.SourceLanguage;
         TargetLanguageBox.SelectedValue = settings.TargetLanguage;
         ShowSourceCheckBox.IsChecked = settings.ShowSourceText;
@@ -181,7 +192,8 @@ public partial class MainWindow : Window
             UpdateStatistics(TranslationSessionStatistics.Empty);
 
             EnsureOverlay(settings);
-            _overlay!.ShowSession();
+            _overlay!.ShowSession(settings.InputMode == SubtitleInputMode.SystemAudio
+                ? "正在监听系统声音…" : "正在等待浏览器字幕…");
             await _controller.StartAsync(new TranslationSessionOptions(
                 settings.Mode,
                 settings.SourceLanguage,
@@ -190,7 +202,8 @@ public partial class MainWindow : Window
                     : null,
                 settings.Mode == TranslationSessionOptions.SessionMode.Translation
                     && settings.ShowSourceText,
-                settings.VoiceActivityDetectionPreset));
+                settings.VoiceActivityDetectionPreset,
+                settings.InputMode));
 
             ApplyRunningState(isRunning: true);
         }
@@ -297,12 +310,14 @@ public partial class MainWindow : Window
 
     private void Controller_SubtitleUpdated(object? sender, SubtitleUpdate update)
     {
-        // 字幕存档先于 UI 调度同步更新，复制操作不依赖 Dispatcher 是否已经处理回调。
-        _subtitleHistory.Update(update);
+        var version = _controller.OutputVersion;
 
         // 捕获和 WebSocket 回调都不保证位于 UI 线程。
         Dispatcher.BeginInvoke(() =>
         {
+            if (_controller.OutputVersion != version || !_controller.IsRunning || _controller.UsingBrowser) return;
+            ResetOutputIfChanged();
+            _subtitleHistory.Update(update, version);
             _overlay?.UpdateSubtitle(update);
             CopySubtitlesButton.IsEnabled = _subtitleHistory.HasCopyableSubtitles;
         });
@@ -317,7 +332,8 @@ public partial class MainWindow : Window
 
     private void Controller_StatusChanged(object? sender, string status)
     {
-        Dispatcher.BeginInvoke(() => SetStatus(status));
+        var version = _controller.OutputVersion;
+        Dispatcher.BeginInvoke(() => { if (_controller.OutputVersion == version) SetStatus(status); });
     }
 
     private void Controller_SessionStateChanged(
@@ -326,6 +342,7 @@ public partial class MainWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
+            if (_controller.IsRunning != state.IsRunning) return;
             ApplyRunningState(state.IsRunning);
             if (!state.IsRunning)
             {
@@ -370,6 +387,7 @@ public partial class MainWindow : Window
         return new AppSettings
         {
             Mode = GetSelectedMode(),
+            InputMode = (SubtitleInputMode)Math.Max(0, InputModeBox.SelectedIndex),
             SourceLanguage = SourceLanguageBox.SelectedValue as string
                 ?? TranslationSessionOptions.AutoDetectSourceLanguageCode,
             TargetLanguage = TargetLanguageBox.SelectedValue as string ?? "zh",
@@ -435,10 +453,10 @@ public partial class MainWindow : Window
         SourceLanguageLabel.Text = isTranslation ? "源语言" : "音频语言";
         ModeDescriptionText.Text = isTranslation
             ? "翻译为目标语言，可选择是否同时请求原文。"
-            : "仅识别系统声音，不生成翻译内容。";
+            : "显示浏览器原字幕，或识别系统声音，不生成翻译内容。";
         ActionHintText.Text = isTranslation
-            ? "原文默认关闭；开启后会额外请求语音识别输出。"
-            : "字幕模式只请求语音识别，不产生翻译输出。";
+            ? "浏览器字幕按视频进度显示；回退系统音频时会包含其他应用声音。"
+            : "浏览器字幕直接显示；仅在系统音频来源下请求语音识别。";
         StartButton.Content = isTranslation ? "开始翻译" : "开始字幕";
         UpdateVadPresetDescription();
 
@@ -457,6 +475,7 @@ public partial class MainWindow : Window
         TargetLanguageBox.IsEnabled = protocolOptionsEnabled;
         ShowSourceCheckBox.IsEnabled = protocolOptionsEnabled;
         VadPresetBox.IsEnabled = protocolOptionsEnabled;
+        InputModeBox.IsEnabled = protocolOptionsEnabled;
 
         StartButton.IsEnabled = !isRunning && !isBusy && !_isVideoSummaryRunning;
         StopButton.IsEnabled = isRunning && !isBusy;
@@ -556,12 +575,15 @@ public partial class MainWindow : Window
             _controller.StatusChanged -= Controller_StatusChanged;
             _controller.StatisticsUpdated -= Controller_StatisticsUpdated;
             _controller.SessionStateChanged -= Controller_SessionStateChanged;
+            _controller.TimedSubtitleUpdated -= Controller_TimedSubtitleUpdated;
+            _controller.BrowserDiagnosticsUpdated -= Controller_BrowserDiagnosticsUpdated;
             VideoSummaryWorkspace.RunningStateChanged -= VideoSummaryWorkspace_RunningStateChanged;
             VideoSummaryWorkspace.OutputDirectoryChanged -= VideoSummaryWorkspace_OutputDirectoryChanged;
             VideoSummaryWorkspace.DetachController();
             await _videoSummaryController.DisposeAsync();
             await _controller.DisposeAsync();
             _videoSummaryHttpClient.Dispose();
+            _textHttpClient.Dispose();
             _overlay?.Close();
         }
         finally

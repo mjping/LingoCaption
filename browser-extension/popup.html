@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>LingoCaption 浏览器字幕</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+<h1>浏览器字幕</h1>
+<p id="status" role="status">正在检查连接…</p>
+<label for="videos">当前页面的视频</label><select id="videos"></select>
+<div class="actions"><button id="refresh">刷新列表</button><button id="bind" class="primary">绑定视频</button></div>
+<label for="tracks">字幕轨道</label><select id="tracks"><option value="auto">自动选择</option></select>
+<p class="hint">人工字幕优先。选择目标语言轨道可直接显示；页面字幕需要先在播放器中开启。</p>
+<details><summary>嵌入视频没有出现在列表中？</summary>
+<p class="hint">输入嵌入播放器的网址，仅授权这个来源，然后刷新列表。</p>
+<input id="frameOrigin" type="url" placeholder="https://www.youtube.com"><button id="grant">授权播放器来源</button></details>
+<button id="unbind">解除绑定</button>
+<p class="hint">只跟随绑定的视频。字幕与进度交给桌面应用；翻译文本会发送给百炼。</p>
+<script src="popup.js"></script></body></html>

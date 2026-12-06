@@ -18,5 +18,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\LingoCaption\LingoCaption.csproj" />
+    <ProjectReference Include="..\..\src\LingoCaption.NativeHost\LingoCaption.NativeHost.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+  <Target Name="CopyNativeHostForIntegrationTests" AfterTargets="Build">
+    <ItemGroup>
+      <NativeHostFiles Include="..\..\src\LingoCaption.NativeHost\bin\$(Configuration)\net10.0-windows\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(NativeHostFiles)" DestinationFolder="$(OutDir)native-host" />
+  </Target>
 </Project>

@@ -1,0 +1,13 @@
+:root { color-scheme: light; font-family: "Segoe UI", "Microsoft YaHei UI", sans-serif; color: #233348; background: #f5f7fb; }
+body { width: 330px; margin: 0; padding: 20px; }
+h1 { font-size: 21px; margin: 0 0 12px; }
+p { line-height: 1.6; }
+#status { padding: 10px 12px; background: #e9effc; border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+label { display: block; font-size: 13px; font-weight: 600; margin: 16px 0 7px; }
+select, input { box-sizing: border-box; width: 100%; padding: 9px; border: 1px solid #cbd5e4; border-radius: 6px; background: white; }
+button { padding: 9px 12px; border: 1px solid #cbd5e4; border-radius: 6px; background: white; color: #233348; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+.primary { background: #315ec9; color: white; border-color: #315ec9; }
+.actions { display: flex; justify-content: space-between; margin-top: 10px; }
+.hint { color: #58687f; font-size: 12px; }
+details { margin: 14px 0; font-size: 12px; } #grant { margin-top: 8px; } #unbind { margin-top: 8px; }

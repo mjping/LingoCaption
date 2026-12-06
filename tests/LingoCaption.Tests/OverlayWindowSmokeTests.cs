@@ -9,6 +9,121 @@ namespace LingoCaption.Tests;
 public sealed class OverlayWindowSmokeTests
 {
     [Fact]
+    public Task TimedFrame_ShowsOriginalTextAndClearsItWithTheCue()
+    {
+        return RunOnStaThreadAsync(() =>
+        {
+            var window = new OverlayWindow();
+            try
+            {
+                window.Configure(TranslationSessionOptions.SessionMode.Translation, showSource: true, fontSize: 34);
+                window.ShowSession();
+                var frame = new TimedSubtitleFrame(1, "video", "cue", "浏览器字幕", "Browser captions", 0, 0, 4, true);
+                window.UpdateTimedSubtitle(frame);
+                window.UpdateLayout();
+                Assert.Equal("Browser captions", new System.Windows.Documents.TextRange(
+                    window.SecondaryText.ContentStart, window.SecondaryText.ContentEnd).Text);
+                Assert.Equal(Visibility.Visible, window.SecondaryText.Visibility);
+                window.UpdateTimedSubtitle(frame with { SecondaryText = "" });
+                Assert.Equal(Visibility.Collapsed, window.SecondaryText.Visibility);
+                window.UpdateTimedSubtitle(frame with { PrimaryText = "", SecondaryText = "" });
+                Assert.Equal(Visibility.Collapsed, window.SubtitlePanel.Visibility);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
+    public Task CachedBrowserCues_ReachWpfWithin250MillisecondsAtP95()
+    {
+        return RunOnStaThreadAsync(() =>
+        {
+            var window = CreateCaptionWindow();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var source = new TestBrowserSource();
+            var cues = Enumerable.Range(0, 10).Select(i => new LingoCaption.BrowserProtocol.BrowserCue(
+                i.ToString(), 0, $"字幕 {i}", .2 + i * .25, .45 + i * .25)).ToArray();
+            source.Latest = TestBrowserSource.Snapshot(0, cues) with { Language = "zh" };
+            var controller = new TranslationSessionController(new TestBrowserAudioCapture(),
+                new TestBrowserSpeechService(), source, new TestTextTranslator());
+            var delays = new Dictionary<string, double>();
+            controller.TimedSubtitleUpdated += (_, frame) => window.Dispatcher.BeginInvoke(() =>
+            {
+                if (!controller.IsCurrentFrame(frame) || string.IsNullOrEmpty(frame.CueId)) return;
+                window.UpdateTimedSubtitle(frame);
+                if (!delays.ContainsKey(frame.CueId)) delays[frame.CueId] = (clock.Elapsed.TotalSeconds - frame.Start) * 1000;
+            });
+            try
+            {
+                clock.Restart();
+                controller.StartAsync(new(TranslationSessionOptions.SessionMode.Translation, "zh", "zh", false)).GetAwaiter().GetResult();
+                PumpDispatcherUntil(() => delays.Count == 10, TimeSpan.FromSeconds(3.5));
+                Assert.Equal(10, delays.Count);
+                var p95 = delays.Values.Order().ElementAt((int)Math.Ceiling(delays.Count * .95) - 1);
+                Assert.InRange(p95, 0, 250);
+            }
+            finally
+            {
+                var disposal = controller.DisposeAsync().AsTask();
+                PumpDispatcherUntil(() => disposal.IsCompleted, TimeSpan.FromSeconds(1));
+                disposal.GetAwaiter().GetResult();
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public Task TimedFrame_ReplacesSpeechQueueAndUsesMediaTimeForPagination()
+    {
+        return RunOnStaThreadAsync(() =>
+        {
+            var window = CreateCaptionWindow();
+            try
+            {
+                window.UpdateSubtitle(CreateUpdate(5, "过时的语音字幕", 7));
+                var text = string.Join(" ", Enumerable.Range(0, 60).Select(i => $"word{i}"));
+                var frame = new TimedSubtitleFrame(1, "video", "cue", text, "", 0, 0, 10, true);
+                window.UpdateTimedSubtitle(frame);
+                var first = window.PrimaryText.Text;
+                Assert.Contains("word0", first);
+                Assert.DoesNotContain("过时", first);
+                window.UpdateTimedSubtitle(frame with { Position = 9.9 });
+                Assert.Contains("word59", window.PrimaryText.Text);
+                Assert.NotEqual(first, window.PrimaryText.Text);
+                window.UpdateTimedSubtitle(frame with { Generation = 2 });
+                Assert.Equal(first, window.PrimaryText.Text);
+                window.UpdateTimedSubtitle(frame with { PrimaryText = "" });
+                Assert.Equal(Visibility.Collapsed, window.SubtitlePanel.Visibility);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.5)]
+    [InlineData(2.0)]
+    public Task TimedFrame_RendersAtCommonPixelDensities(double scale)
+    {
+        return RunOnStaThreadAsync(() =>
+        {
+            var window = CreateCaptionWindow();
+            try
+            {
+                window.UpdateTimedSubtitle(new(1, "video", "cue", "浏览器字幕跟随视频进度显示。", "", 0, 0, 4, true));
+                window.UpdateLayout();
+                var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(
+                    (int)Math.Ceiling(window.ActualWidth * scale), (int)Math.Ceiling(window.ActualHeight * scale),
+                    96 * scale, 96 * scale, System.Windows.Media.PixelFormats.Pbgra32);
+                bitmap.Render(window);
+                Assert.True(bitmap.PixelWidth > 0);
+                Assert.Equal(Visibility.Visible, window.SubtitlePanel.Visibility);
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    [Fact]
     public Task ShowPreview_LoadsXamlAndDisplaysSubtitlePanel()
     {
         return RunOnStaThreadAsync(() =>

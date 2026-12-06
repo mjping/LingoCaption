@@ -3,7 +3,7 @@ using LingoCaption.Translation;
 
 namespace LingoCaption.Services;
 
-public sealed partial class TranslationSessionController
+internal sealed partial class AudioTranslationSessionController
 {
     private void OnSessionInterrupted(
         object? sender,

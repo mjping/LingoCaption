@@ -14,6 +14,7 @@ public sealed class AppSettings
     public string SourceLanguage { get; set; } = TranslationSessionOptions.AutoDetectSourceLanguageCode;
     public string TargetLanguage { get; set; } = "zh";
     public bool ShowSourceText { get; set; }
+    public SubtitleInputMode InputMode { get; set; } = SubtitleInputMode.Auto;
     public double SubtitleFontSize { get; set; } = 34;
     public TranslationSessionOptions.VadPreset VoiceActivityDetectionPreset { get; set; } =
         TranslationSessionOptions.VadPreset.Balanced;

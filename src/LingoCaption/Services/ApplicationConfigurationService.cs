@@ -51,6 +51,18 @@ public sealed class ApplicationConfigurationService
         };
     }
 
+    public AliyunTextTranslationOptions LoadAliyunTextTranslationOptions()
+    {
+        var values = LoadConfiguration();
+        return new AliyunTextTranslationOptions
+        {
+            ApiKey = values.ApiKey ?? string.Empty,
+            WorkspaceId = values.WorkspaceId ?? string.Empty,
+            Region = values.Region ?? "cn-beijing",
+            Model = values.TextTranslationModel ?? "qwen-mt-flash"
+        };
+    }
+
     private MutableAliyunBailianOptions LoadConfiguration()
     {
         var values = new MutableAliyunBailianOptions();
@@ -92,6 +104,7 @@ public sealed class ApplicationConfigurationService
             destination.Model = source.Model ?? destination.Model;
             destination.TranscriptionModel = source.TranscriptionModel ?? destination.TranscriptionModel;
             destination.SummaryModel = source.SummaryModel ?? destination.SummaryModel;
+            destination.TextTranslationModel = source.TextTranslationModel ?? destination.TextTranslationModel;
         }
         catch (JsonException ex)
         {
@@ -114,5 +127,6 @@ public sealed class ApplicationConfigurationService
         public string? Model { get; set; }
         public string? TranscriptionModel { get; set; }
         public string? SummaryModel { get; set; }
+        public string? TextTranslationModel { get; set; }
     }
 }

@@ -40,6 +40,8 @@ public sealed class SettingsService
             return new AppSettings
             {
                 Mode = ParseMode(stored.Mode),
+                InputMode = Enum.TryParse<SubtitleInputMode>(stored.InputMode, out var inputMode) && Enum.IsDefined(inputMode)
+                    ? inputMode : SubtitleInputMode.Auto,
                 ShowSourceText = stored.ShowSourceText,
                 SubtitleFontSize = stored.SubtitleFontSize,
                 VoiceActivityDetectionPreset = ParseVadPreset(stored.VadPreset),
@@ -62,6 +64,7 @@ public sealed class SettingsService
         var stored = new StoredSettings
         {
             Mode = settings.Mode.ToString(),
+            InputMode = settings.InputMode.ToString(),
             ShowSourceText = settings.ShowSourceText,
             SubtitleFontSize = settings.SubtitleFontSize,
             VadPreset = settings.VoiceActivityDetectionPreset.ToString(),
@@ -109,6 +112,7 @@ public sealed class SettingsService
     {
         public string Mode { get; set; } = nameof(TranslationSessionOptions.SessionMode.Translation);
         public bool ShowSourceText { get; set; }
+        public string InputMode { get; set; } = nameof(SubtitleInputMode.Auto);
         public double SubtitleFontSize { get; set; } = 34;
         public string VadPreset { get; set; } = nameof(TranslationSessionOptions.VadPreset.Balanced);
         public string? SummaryOutputDirectory { get; set; }

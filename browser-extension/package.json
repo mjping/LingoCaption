@@ -1,0 +1,10 @@
+{
+  "name": "lingocaption-browser-subtitles",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/core.test.cjs tests/background.test.cjs",
+    "test:browser": "node tests/browser-smoke.cjs"
+  },
+  "devDependencies": { "playwright": "1.62.1" }
+}

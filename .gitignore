@@ -1,6 +1,7 @@
 # Build outputs
 bin/
 obj/
+node_modules/
 artifacts/
 *.nupkg
 
@@ -17,6 +18,7 @@ artifacts/
 *.md
 !/README.md
 !/AGENTS.md
+!/docs/browser-subtitles.md
 
 # Test results and coverage reports
 TestResults/

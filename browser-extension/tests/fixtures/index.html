@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>LingoCaption 标准字幕轨测试</title>
+<style>body{font:18px system-ui;max-width:780px;margin:40px auto;padding:20px;background:#f0f4f8;color:#19304d}video{width:100%}button{padding:10px;margin:6px}</style>
+<h1>标准字幕轨测试</h1>
+<p>先在扩展中绑定此视频，再启动桌面会话。英文轨测试翻译；在扩展中手动选择中文轨可验证零文本翻译请求。</p>
+<video controls muted><track kind="subtitles" src="en.vtt" srclang="en" label="English" default><track kind="subtitles" src="zh.vtt" srclang="zh" label="中文"></video>
+<p><button data-rate="0.5">0.5 倍速</button><button data-rate="1">1 倍速</button><button data-rate="2">2 倍速</button><button id="rewind">回到开头</button></p>
+<p>视频长 6 秒、无声。播放结束会自动结束桌面会话；重新测试需要重新绑定。此页面不会上传音频。</p>
+<script>
+const video = document.querySelector('video');
+fetch('clock.webm').then(r => r.blob()).then(blob => { video.src = URL.createObjectURL(blob); });
+document.querySelectorAll('[data-rate]').forEach(button => button.onclick = () => { video.playbackRate = Number(button.dataset.rate); });
+document.querySelector('#rewind').onclick = () => { video.currentTime = 0; };
+</script></html>
