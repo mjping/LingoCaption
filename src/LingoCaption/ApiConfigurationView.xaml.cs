@@ -454,13 +454,13 @@ public partial class ApiConfigurationView : UserControl
         if (AliyunBailianEndpoint.TryParse(rawEndpoint, out var parsed, out var errorMessage))
         {
             EndpointPreviewText.Text = $"已识别：{parsed!.SummaryDescription}";
-            EndpointPreviewText.Foreground = ResolveBrush("SuccessBrush", Color.FromRgb(36, 164, 109));
+            EndpointPreviewText.Foreground = ResolveBrush("SuccessBrush", Color.FromRgb(19, 119, 83));
             EndpointPreviewText.Visibility = Visibility.Visible;
         }
         else
         {
             EndpointPreviewText.Text = errorMessage;
-            EndpointPreviewText.Foreground = ResolveBrush("DangerBrush", Color.FromRgb(216, 74, 74));
+            EndpointPreviewText.Foreground = ResolveBrush("DangerBrush", Color.FromRgb(184, 51, 47));
             EndpointPreviewText.Visibility = Visibility.Visible;
         }
     }
@@ -488,9 +488,9 @@ public partial class ApiConfigurationView : UserControl
         StatusText.Text = text;
         var fallback = brushResourceKey switch
         {
-            "SuccessBrush" => Color.FromRgb(36, 164, 109),
-            "DangerBrush" => Color.FromRgb(216, 74, 74),
-            _ => Color.FromRgb(123, 135, 153)
+            "SuccessBrush" => Color.FromRgb(19, 119, 83),
+            "DangerBrush" => Color.FromRgb(184, 51, 47),
+            _ => Color.FromRgb(107, 107, 107)
         };
         StatusDot.Fill = ResolveBrush(brushResourceKey, fallback);
     }
@@ -498,9 +498,9 @@ public partial class ApiConfigurationView : UserControl
     private void ShowInfoFeedback(string message)
     {
         FeedbackText.Text = message;
-        FeedbackText.Foreground = ResolveBrush("TextPrimaryBrush", Color.FromRgb(24, 32, 51));
-        FeedbackBorder.Background = new SolidColorBrush(Color.FromRgb(244, 246, 253));
-        FeedbackBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(203, 212, 246));
+        FeedbackText.Foreground = ResolveBrush("TextPrimaryBrush", Color.FromRgb(32, 32, 32));
+        FeedbackBorder.Background = ResolveBrush("PrimarySoftBrush", Color.FromRgb(245, 245, 245));
+        FeedbackBorder.BorderBrush = ResolveBrush("BorderBrush", Color.FromRgb(229, 229, 229));
         FeedbackBorder.Visibility = Visibility.Visible;
     }
 
@@ -508,8 +508,8 @@ public partial class ApiConfigurationView : UserControl
     {
         FeedbackText.Text = message;
         FeedbackText.Foreground = isError
-            ? ResolveBrush("DangerBrush", Color.FromRgb(216, 74, 74))
-            : new SolidColorBrush(Color.FromRgb(23, 114, 72));
+            ? ResolveBrush("DangerBrush", Color.FromRgb(184, 51, 47))
+            : ResolveBrush("SuccessBrush", Color.FromRgb(19, 119, 83));
         FeedbackBorder.Background = new SolidColorBrush(
             isError ? Color.FromRgb(255, 244, 244) : Color.FromRgb(240, 250, 245));
         FeedbackBorder.BorderBrush = new SolidColorBrush(
