@@ -62,12 +62,17 @@ public partial class MainWindow : Window
     ];
 
     private readonly SettingsService _settingsService = new();
+    private readonly ApiCredentialService _apiCredentialService = new();
+    private readonly ApplicationConfigurationService _configurationService;
     private readonly TranslationSessionController _controller;
     private readonly VideoSummaryWorkflowController _videoSummaryController;
     private readonly HttpClient _videoSummaryHttpClient;
     private readonly HttpClient _textHttpClient = new() { Timeout = Timeout.InfiniteTimeSpan };
     private long _displayOutputVersion = -1;
-    private readonly string? _configurationError;
+    private AliyunBailianOptions _providerOptions = new();
+    private AliyunVideoSummaryOptions _videoSummaryOptions = new();
+    private AliyunTextTranslationOptions _textTranslationOptions = new();
+    private string? _configurationError;
     private readonly SubtitleHistory _subtitleHistory = new();
     private OverlayWindow? _overlay;
     private bool _isVideoSummaryRunning;
@@ -77,44 +82,23 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
 
-        // 配置错误延迟到用户启动会话时展示，使主窗口仍可正常打开。
-        AliyunBailianOptions providerOptions;
-        AliyunVideoSummaryOptions videoSummaryOptions;
-        AliyunTextTranslationOptions textTranslationOptions;
-        try
-        {
-            var configuration = new ApplicationConfigurationService();
-            providerOptions = configuration.LoadAliyunBailianOptions();
-            videoSummaryOptions = configuration.LoadAliyunVideoSummaryOptions();
-            textTranslationOptions = configuration.LoadAliyunTextTranslationOptions();
-        }
-        catch (InvalidOperationException ex)
-        {
-            providerOptions = new AliyunBailianOptions();
-            videoSummaryOptions = new AliyunVideoSummaryOptions();
-            textTranslationOptions = new AliyunTextTranslationOptions();
-            _configurationError = ex.Message;
-        }
-
-        string? videoSummaryConfigurationError = _configurationError;
-        if (videoSummaryConfigurationError is null)
-        {
-            try
-            {
-                videoSummaryOptions.Validate();
-            }
-            catch (InvalidOperationException ex)
-            {
-                videoSummaryConfigurationError = ex.Message;
-            }
-        }
+        _configurationService = new ApplicationConfigurationService(
+            AppContext.BaseDirectory,
+            _apiCredentialService);
+        ApiConfigurationWorkspace.AttachCredentialService(_apiCredentialService);
+        ApiConfigurationWorkspace.AttachConnectionTestService(
+            new AliyunApiConnectionTestService(
+                _textHttpClient,
+                () => _textTranslationOptions.Model));
+        ApiConfigurationWorkspace.ConfigurationChanged += ApiConfigurationWorkspace_ConfigurationChanged;
+        ReloadConfiguration();
 
         // UI 只在组合入口选择具体实现，后续交互全部通过控制器与抽象接口完成。
         _controller = new TranslationSessionController(
             new SystemLoopbackCaptureService(),
-            new AliyunBailianTranslationService(providerOptions),
+            new AliyunBailianTranslationService(() => _providerOptions),
             new NamedPipeBrowserSubtitleSource(),
-            new AliyunTextTranslationService(textTranslationOptions, _textHttpClient));
+            new AliyunTextTranslationService(() => _textTranslationOptions, _textHttpClient));
         _controller.SubtitleUpdated += Controller_SubtitleUpdated;
         _controller.StatusChanged += Controller_StatusChanged;
         _controller.StatisticsUpdated += Controller_StatisticsUpdated;
@@ -130,14 +114,13 @@ public partial class MainWindow : Window
             new FfmpegVideoAudioExtractor(),
             new FfmpegVideoFrameExtractor(),
             new AliyunBatchSpeechTranscriptionService(
-                videoSummaryOptions,
+                () => _videoSummaryOptions,
                 _videoSummaryHttpClient),
             new AliyunVideoSummarizationService(
-                videoSummaryOptions,
+                () => _videoSummaryOptions,
                 _videoSummaryHttpClient),
             new MarkdownSummaryDocumentWriter());
         VideoSummaryWorkspace.AttachController(_videoSummaryController);
-        VideoSummaryWorkspace.SetConfigurationError(videoSummaryConfigurationError);
         VideoSummaryWorkspace.RunningStateChanged += VideoSummaryWorkspace_RunningStateChanged;
         VideoSummaryWorkspace.OutputDirectoryChanged += VideoSummaryWorkspace_OutputDirectoryChanged;
     }
@@ -244,14 +227,65 @@ public partial class MainWindow : Window
 
     private void CaptionWorkspaceButton_Click(object sender, RoutedEventArgs e)
     {
+        ApiConfigurationWorkspace.HideApiKey();
         CaptionWorkspace.Visibility = Visibility.Visible;
         VideoSummaryWorkspace.Visibility = Visibility.Collapsed;
+        ApiConfigurationWorkspace.Visibility = Visibility.Collapsed;
     }
 
     private void VideoSummaryWorkspaceButton_Click(object sender, RoutedEventArgs e)
     {
+        ApiConfigurationWorkspace.HideApiKey();
         CaptionWorkspace.Visibility = Visibility.Collapsed;
         VideoSummaryWorkspace.Visibility = Visibility.Visible;
+        ApiConfigurationWorkspace.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApiConfigurationWorkspaceButton_Click(object sender, RoutedEventArgs e)
+    {
+        CaptionWorkspace.Visibility = Visibility.Collapsed;
+        VideoSummaryWorkspace.Visibility = Visibility.Collapsed;
+        ApiConfigurationWorkspace.Visibility = Visibility.Visible;
+    }
+
+    private void ApiConfigurationWorkspace_ConfigurationChanged(object? sender, EventArgs e)
+    {
+        ReloadConfiguration();
+    }
+
+    private void ReloadConfiguration()
+    {
+        // 配置错误延迟到用户启动会话时展示，使主窗口仍可正常打开。
+        try
+        {
+            _providerOptions = _configurationService.LoadAliyunBailianOptions();
+            _videoSummaryOptions = _configurationService.LoadAliyunVideoSummaryOptions();
+            _textTranslationOptions = _configurationService.LoadAliyunTextTranslationOptions();
+            _configurationError = null;
+        }
+        catch (InvalidOperationException ex)
+        {
+            _providerOptions = new AliyunBailianOptions();
+            _videoSummaryOptions = new AliyunVideoSummaryOptions();
+            _textTranslationOptions = new AliyunTextTranslationOptions();
+            _configurationError = ex.Message;
+        }
+
+        var videoSummaryConfigurationError = _configurationError;
+        if (videoSummaryConfigurationError is null)
+        {
+            try
+            {
+                _videoSummaryOptions.Validate();
+            }
+            catch (InvalidOperationException ex)
+            {
+                videoSummaryConfigurationError = ex.Message;
+            }
+        }
+
+        VideoSummaryWorkspace.SetConfigurationError(videoSummaryConfigurationError);
+        ApiConfigurationWorkspace.RefreshStatus(_providerOptions, _configurationError);
     }
 
     private void VideoSummaryWorkspace_RunningStateChanged(object? sender, EventArgs e)
@@ -481,6 +515,7 @@ public partial class MainWindow : Window
         StopButton.IsEnabled = isRunning && !isBusy;
         PreviewButton.IsEnabled = !isBusy;
         VideoSummaryWorkspace.SetExternalBusy(isRunning || isBusy);
+        ApiConfigurationWorkspace.SetExternalBusy(isRunning || isBusy || _isVideoSummaryRunning);
     }
 
     private void UpdateVadPresetDescription()
@@ -579,6 +614,8 @@ public partial class MainWindow : Window
             _controller.BrowserDiagnosticsUpdated -= Controller_BrowserDiagnosticsUpdated;
             VideoSummaryWorkspace.RunningStateChanged -= VideoSummaryWorkspace_RunningStateChanged;
             VideoSummaryWorkspace.OutputDirectoryChanged -= VideoSummaryWorkspace_OutputDirectoryChanged;
+            ApiConfigurationWorkspace.ConfigurationChanged -= ApiConfigurationWorkspace_ConfigurationChanged;
+            ApiConfigurationWorkspace.CancelConnectionTest();
             VideoSummaryWorkspace.DetachController();
             await _videoSummaryController.DisposeAsync();
             await _controller.DisposeAsync();

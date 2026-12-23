@@ -29,14 +29,24 @@ public sealed class AliyunVideoSummarizationService : IVideoSummarizationService
         PropertyNameCaseInsensitive = true
     };
 
-    private readonly AliyunVideoSummaryOptions _options;
+    private readonly Func<AliyunVideoSummaryOptions> _optionsAccessor;
     private readonly HttpClient _httpClient;
+    private volatile AliyunVideoSummaryOptions _activeOptions = new();
 
     public AliyunVideoSummarizationService(
         AliyunVideoSummaryOptions options,
         HttpClient httpClient)
+        : this(() => options, httpClient)
     {
-        _options = options;
+        ArgumentNullException.ThrowIfNull(options);
+    }
+
+    public AliyunVideoSummarizationService(
+        Func<AliyunVideoSummaryOptions> optionsAccessor,
+        HttpClient httpClient)
+    {
+        ArgumentNullException.ThrowIfNull(optionsAccessor);
+        _optionsAccessor = optionsAccessor;
         _httpClient = httpClient;
     }
 
@@ -46,7 +56,9 @@ public sealed class AliyunVideoSummarizationService : IVideoSummarizationService
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
-        _options.Validate();
+        var options = _optionsAccessor();
+        options.Validate();
+        _activeOptions = options;
         var frames = document.Frames
             .OrderBy(frame => frame.Timestamp)
             .ToArray();
@@ -653,7 +665,7 @@ public sealed class AliyunVideoSummarizationService : IVideoSummarizationService
     {
         var payload = new
         {
-            model = _options.SummaryModel,
+            model = _activeOptions.SummaryModel,
             messages = new object[]
             {
                 new
@@ -682,10 +694,10 @@ public sealed class AliyunVideoSummarizationService : IVideoSummarizationService
         {
             using var request = new HttpRequestMessage(
                 HttpMethod.Post,
-                _options.CreateSummaryEndpoint());
+                _activeOptions.CreateSummaryEndpoint());
             request.Headers.Authorization = new AuthenticationHeaderValue(
                 "Bearer",
-                _options.ApiKey);
+                _activeOptions.ApiKey.Trim());
             request.Content = JsonContent.Create(payload);
             using var response = await _httpClient.SendAsync(request, cancellationToken);
             if (response.IsSuccessStatusCode)
@@ -859,10 +871,12 @@ public sealed class AliyunVideoSummarizationService : IVideoSummarizationService
 
     private string Sanitize(string value)
     {
-        return value
-            .Replace(_options.ApiKey, "***", StringComparison.Ordinal)
-            .Replace(_options.WorkspaceId, "***", StringComparison.OrdinalIgnoreCase)
-            .Trim();
+        foreach (var secret in _activeOptions.GetRedactionValues())
+        {
+            value = value.Replace(secret, "***", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return value.Trim();
     }
 
     private static bool TryReadImageInspectionFailure(

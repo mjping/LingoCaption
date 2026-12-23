@@ -24,17 +24,31 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         @"^\s*[#=Oo-]+\s+([0-9]+(?:\.[0-9]+)?)%\s*$",
         RegexOptions.CultureInvariant);
 
-    private readonly AliyunVideoSummaryOptions _options;
+    private readonly Func<AliyunVideoSummaryOptions> _optionsAccessor;
     private readonly HttpClient _httpClient;
     private readonly TimeSpan _pollInterval;
     private readonly TimeSpan _uploadRetryDelay;
     private readonly bool _useWindowsCurlUpload;
+    private volatile AliyunVideoSummaryOptions _activeOptions = new();
 
     public AliyunBatchSpeechTranscriptionService(
         AliyunVideoSummaryOptions options,
         HttpClient httpClient)
         : this(
-            options,
+            () => options,
+            httpClient,
+            DefaultPollInterval,
+            DefaultUploadRetryDelay,
+            useWindowsCurlUpload: true)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+    }
+
+    public AliyunBatchSpeechTranscriptionService(
+        Func<AliyunVideoSummaryOptions> optionsAccessor,
+        HttpClient httpClient)
+        : this(
+            optionsAccessor,
             httpClient,
             DefaultPollInterval,
             DefaultUploadRetryDelay,
@@ -47,12 +61,13 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         HttpClient httpClient,
         TimeSpan pollInterval)
         : this(
-            options,
+            () => options,
             httpClient,
             pollInterval,
             DefaultUploadRetryDelay,
             useWindowsCurlUpload: false)
     {
+        ArgumentNullException.ThrowIfNull(options);
     }
 
     internal AliyunBatchSpeechTranscriptionService(
@@ -61,22 +76,24 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         TimeSpan pollInterval,
         TimeSpan uploadRetryDelay)
         : this(
-            options,
+            () => options,
             httpClient,
             pollInterval,
             uploadRetryDelay,
             useWindowsCurlUpload: false)
     {
+        ArgumentNullException.ThrowIfNull(options);
     }
 
     private AliyunBatchSpeechTranscriptionService(
-        AliyunVideoSummaryOptions options,
+        Func<AliyunVideoSummaryOptions> optionsAccessor,
         HttpClient httpClient,
         TimeSpan pollInterval,
         TimeSpan uploadRetryDelay,
         bool useWindowsCurlUpload)
     {
-        _options = options;
+        ArgumentNullException.ThrowIfNull(optionsAccessor);
+        _optionsAccessor = optionsAccessor;
         _httpClient = httpClient;
         _pollInterval = pollInterval;
         _uploadRetryDelay = uploadRetryDelay;
@@ -88,7 +105,9 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         IProgress<double?>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        _options.Validate();
+        var options = _optionsAccessor();
+        options.Validate();
+        _activeOptions = options;
         var file = new FileInfo(audioPath);
         if (!file.Exists)
         {
@@ -453,7 +472,7 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
     {
         using var policyRequest = CreateAuthorizedRequest(
             HttpMethod.Get,
-            _options.CreateUploadPolicyEndpoint());
+            _activeOptions.CreateUploadPolicyEndpoint());
         using var policyResponse = await SendSafeRequestAsync(
             () => CloneRequest(policyRequest),
             cancellationToken);
@@ -536,12 +555,12 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
     {
         using var request = CreateAuthorizedRequest(
             HttpMethod.Post,
-            _options.CreateTranscriptionEndpoint());
+            _activeOptions.CreateTranscriptionEndpoint());
         request.Headers.Add("X-DashScope-Async", "enable");
         request.Headers.Add("X-DashScope-OssResourceResolve", "enable");
         request.Content = JsonContent.Create(new
         {
-            model = _options.TranscriptionModel,
+            model = _activeOptions.TranscriptionModel,
             input = new { file_url = ossUrl },
             parameters = new
             {
@@ -572,7 +591,7 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var response = await SendSafeRequestAsync(
-                () => CreateAuthorizedRequest(HttpMethod.Get, _options.CreateTaskEndpoint(taskId)),
+                () => CreateAuthorizedRequest(HttpMethod.Get, _activeOptions.CreateTaskEndpoint(taskId)),
                 cancellationToken);
             var json = await ReadSuccessJsonAsync(response, cancellationToken);
             using var document = JsonDocument.Parse(json);
@@ -666,7 +685,7 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
     private HttpRequestMessage CreateAuthorizedRequest(HttpMethod method, Uri uri)
     {
         var request = new HttpRequestMessage(method, uri);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _activeOptions.ApiKey.Trim());
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         return request;
     }
@@ -788,10 +807,12 @@ public sealed class AliyunBatchSpeechTranscriptionService : IBatchSpeechTranscri
 
     private string Sanitize(string value)
     {
-        return value
-            .Replace(_options.ApiKey, "***", StringComparison.Ordinal)
-            .Replace(_options.WorkspaceId, "***", StringComparison.OrdinalIgnoreCase)
-            .Trim();
+        foreach (var secret in _activeOptions.GetRedactionValues())
+        {
+            value = value.Replace(secret, "***", StringComparison.OrdinalIgnoreCase);
+        }
+
+        return value.Trim();
     }
 
     private static bool IsTransient(HttpStatusCode statusCode)
