@@ -48,6 +48,12 @@
                                  Click="VideoSummaryWorkspaceButton_Click">
                         <TextBlock Text="视频总结" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                     </RadioButton>
+                    <RadioButton x:Name="ApiConfigurationWorkspaceButton"
+                                 GroupName="WorkspaceNavigation"
+                                 Style="{StaticResource SidebarNavigationButton}"
+                                 Click="ApiConfigurationWorkspaceButton_Click">
+                        <TextBlock Text="API 配置" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                    </RadioButton>
                 </StackPanel>
                 <TextBlock Grid.Row="3" Text="实时字幕 · 视频总结" Foreground="#8590A3"
                            FontSize="11" Margin="4,0,0,0" />
@@ -325,5 +331,8 @@
         <local:VideoSummaryView x:Name="VideoSummaryWorkspace"
                                 Grid.Column="1"
                                 Visibility="Collapsed" />
+        <local:ApiConfigurationView x:Name="ApiConfigurationWorkspace"
+                                    Grid.Column="1"
+                                    Visibility="Collapsed" />
     </Grid>
 </Window>

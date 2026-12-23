@@ -504,12 +504,9 @@ public sealed partial class AliyunBailianTranslationService
 
     private string SanitizeProviderMessage(string message)
     {
-        foreach (var value in new[] { _providerOptions.ApiKey, _providerOptions.WorkspaceId })
+        foreach (var value in _activeProviderOptions.GetRedactionValues())
         {
-            if (!string.IsNullOrWhiteSpace(value))
-            {
-                message = message.Replace(value.Trim(), "***", StringComparison.OrdinalIgnoreCase);
-            }
+            message = message.Replace(value, "***", StringComparison.OrdinalIgnoreCase);
         }
 
         return message;

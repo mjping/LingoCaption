@@ -7,14 +7,35 @@ using LingoCaption.Models;
 
 namespace LingoCaption.Translation;
 
-public sealed class AliyunTextTranslationService(AliyunTextTranslationOptions options, HttpClient client) : ITextTranslationService
+public sealed class AliyunTextTranslationService : ITextTranslationService
 {
+    private readonly Func<AliyunTextTranslationOptions> _optionsAccessor;
+    private readonly HttpClient _client;
     private int _requestCount;
+
+    public AliyunTextTranslationService(AliyunTextTranslationOptions options, HttpClient client)
+        : this(() => options, client)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+    }
+
+    public AliyunTextTranslationService(
+        Func<AliyunTextTranslationOptions> optionsAccessor,
+        HttpClient client)
+    {
+        ArgumentNullException.ThrowIfNull(optionsAccessor);
+        ArgumentNullException.ThrowIfNull(client);
+        _optionsAccessor = optionsAccessor;
+        _client = client;
+    }
+
     public int RequestCount => Volatile.Read(ref _requestCount);
 
     public async Task<string> TranslateAsync(string text, string sourceLanguage, string targetLanguage, CancellationToken cancellationToken)
     {
+        var options = _optionsAccessor();
         var endpoint = options.CreateEndpoint();
+        var apiKey = options.ApiKey.Trim();
         var body = JsonSerializer.Serialize(new
         {
             model = options.Model,
@@ -27,13 +48,13 @@ public sealed class AliyunTextTranslationService(AliyunTextTranslationOptions op
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
                 request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(TimeSpan.FromSeconds(12));
                 timeout.Token.ThrowIfCancellationRequested();
                 Interlocked.Increment(ref _requestCount);
-                using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
                     throw new UnauthorizedAccessException("文本翻译鉴权失败，请检查百炼凭据及模型权限。");
                 if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)

@@ -1,0 +1,146 @@
+<UserControl x:Class="LingoCaption.ApiConfigurationView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="Segoe UI, Microsoft YaHei UI"
+             FontSize="14">
+    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+        <Grid Margin="30,22,30,22">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <Grid Grid.Row="0" Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="API 配置" Style="{StaticResource PageTitleStyle}" />
+                    <TextBlock Text="填写阿里云百炼 API Key 与端点地址，用于实时字幕、浏览器翻译和视频总结"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               TextWrapping="Wrap"
+                               Margin="0,5,0,0" />
+                </StackPanel>
+                <Border Grid.Column="1" Style="{StaticResource StatusBadgeStyle}"
+                        VerticalAlignment="Center" Margin="18,0,0,0">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#8994A5"
+                                 Margin="0,0,7,0" VerticalAlignment="Center" />
+                        <TextBlock x:Name="StatusText" Text="未配置"
+                                   Foreground="#45546B" FontSize="13" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="阿里云百炼凭据" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+
+                    <TextBlock Text="API Key" Style="{StaticResource FieldLabelStyle}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="10" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <PasswordBox x:Name="ApiKeyPasswordBox"
+                                     PasswordChanged="ApiKeyPasswordBox_PasswordChanged" />
+                        <TextBox x:Name="ApiKeyTextBox"
+                                 Visibility="Collapsed"
+                                 TextChanged="ApiKeyTextBox_TextChanged" />
+                        <Button x:Name="ToggleApiKeyVisibilityButton"
+                                Grid.Column="2"
+                                Content="显示"
+                                Style="{StaticResource SecondaryButton}"
+                                Padding="16,8"
+                                MinWidth="72"
+                                Click="ToggleApiKeyVisibilityButton_Click" />
+                    </Grid>
+                    <TextBlock Text="请输入阿里云百炼 API Key（通常以 sk- 开头）。仅面向当前 Windows 用户加密保存在本机。"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Margin="0,5,0,14" />
+
+                    <TextBlock Text="端点地址" Style="{StaticResource FieldLabelStyle}" />
+                    <TextBox x:Name="EndpointTextBox"
+                             TextChanged="EndpointTextBox_TextChanged" />
+                    <TextBlock Text="可直接粘贴完整接口地址，例如 https://&lt;业务空间ID&gt;.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions# 或 https://dashscope.aliyuncs.com/compatible-mode/v1"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Margin="0,6,0,0" />
+                    <TextBlock x:Name="EndpointPreviewText"
+                               Visibility="Collapsed"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Margin="0,6,0,0" />
+
+                    <Border x:Name="FeedbackBorder"
+                            Visibility="Collapsed"
+                            CornerRadius="8"
+                            BorderThickness="1"
+                            Padding="12,9"
+                            Margin="0,12,0,0">
+                        <TextBlock x:Name="FeedbackText"
+                                   FontSize="13"
+                                   TextWrapping="Wrap" />
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="当前生效说明" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,8" />
+                    <TextBlock x:Name="ActiveSourceText"
+                               Text="当前尚未配置有效凭据。"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               TextWrapping="Wrap" />
+                    <TextBlock Text="通过界面保存的 API Key 与端点地址会优先于程序目录中的 appsettings.local.json 生效；清除后会自动回退读取本地配置文件（若存在）。"
+                               Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="12"
+                               TextWrapping="Wrap"
+                               Margin="0,8,0,0" />
+                </StackPanel>
+            </Border>
+
+            <Grid Grid.Row="3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="ActionHintText"
+                           Text="保存后立即生效，无需重启应用。"
+                           Foreground="{StaticResource TextMutedBrush}"
+                           FontSize="12"
+                           VerticalAlignment="Center"
+                           TextWrapping="Wrap"
+                           Margin="0,0,18,0" />
+                <Button x:Name="ClearButton"
+                        Grid.Column="1"
+                        Content="清除已保存配置"
+                        Style="{StaticResource SecondaryButton}"
+                        IsEnabled="False"
+                        Click="ClearButton_Click" />
+                <Button x:Name="TestConnectionButton"
+                        Grid.Column="3"
+                        Content="测试连接"
+                        Style="{StaticResource SecondaryButton}"
+                        Click="TestConnectionButton_Click" />
+                <Button x:Name="SaveButton"
+                        Grid.Column="5"
+                        Content="保存配置"
+                        Style="{StaticResource PrimaryButton}"
+                        Click="SaveButton_Click" />
+            </Grid>
+        </Grid>
+    </ScrollViewer>
+</UserControl>

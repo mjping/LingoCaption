@@ -29,8 +29,9 @@ public sealed partial class AliyunBailianTranslationService : ISpeechTranslation
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     // ClientWebSocket 只允许一个并发发送操作；音频与会话更新共用此门串行发送。
     private readonly SemaphoreSlim _sendGate = new(1, 1);
-    private readonly AliyunBailianOptions _providerOptions;
+    private readonly Func<AliyunBailianOptions> _providerOptionsAccessor;
     private readonly IRealtimeWebSocketConnectionFactory _connectionFactory;
+    private volatile AliyunBailianOptions _activeProviderOptions = new();
 
     private IRealtimeWebSocketConnection? _socket;
 
@@ -78,15 +79,30 @@ public sealed partial class AliyunBailianTranslationService : ISpeechTranslation
     private long _lastTransportStatisticsPublishedTimestamp;
 
     public AliyunBailianTranslationService(AliyunBailianOptions providerOptions)
-        : this(providerOptions, new RealtimeWebSocketConnectionFactory())
+        : this(() => providerOptions, new RealtimeWebSocketConnectionFactory())
+    {
+        ArgumentNullException.ThrowIfNull(providerOptions);
+    }
+
+    public AliyunBailianTranslationService(Func<AliyunBailianOptions> providerOptionsAccessor)
+        : this(providerOptionsAccessor, new RealtimeWebSocketConnectionFactory())
     {
     }
 
     internal AliyunBailianTranslationService(
         AliyunBailianOptions providerOptions,
         IRealtimeWebSocketConnectionFactory connectionFactory)
+        : this(() => providerOptions, connectionFactory)
     {
-        _providerOptions = providerOptions;
+        ArgumentNullException.ThrowIfNull(providerOptions);
+    }
+
+    internal AliyunBailianTranslationService(
+        Func<AliyunBailianOptions> providerOptionsAccessor,
+        IRealtimeWebSocketConnectionFactory connectionFactory)
+    {
+        ArgumentNullException.ThrowIfNull(providerOptionsAccessor);
+        _providerOptionsAccessor = providerOptionsAccessor;
         _connectionFactory = connectionFactory;
     }
 
@@ -116,15 +132,17 @@ public sealed partial class AliyunBailianTranslationService : ISpeechTranslation
         {
             await StopCoreAsync();
             ValidateSessionOptions(options);
+            var providerOptions = _providerOptionsAccessor();
             var sessionModel = options.Mode == TranslationSessionOptions.SessionMode.Caption
                 ? AsrRealtimeModel
-                : _providerOptions.Model;
-            _providerOptions.Validate(sessionModel);
+                : providerOptions.Model;
+            providerOptions.Validate(sessionModel);
+            _activeProviderOptions = providerOptions;
             var vadSilenceDurationMilliseconds = GetVadSilenceDurationMilliseconds(options);
             ResetStatistics(vadSilenceDurationMilliseconds);
 
             var socket = _connectionFactory.Create(
-                _providerOptions.ApiKey.Trim(),
+                providerOptions.ApiKey.Trim(),
                 KeepAliveInterval,
                 KeepAliveTimeout);
 
@@ -173,7 +191,7 @@ public sealed partial class AliyunBailianTranslationService : ISpeechTranslation
             try
             {
                 await socket.ConnectAsync(
-                    _providerOptions.CreateRealtimeEndpoint(sessionModel),
+                    providerOptions.CreateRealtimeEndpoint(sessionModel),
                     startCancellation.Token);
 
                 // 必须先启动收包循环，才能等待服务端对 session.update 的确认。

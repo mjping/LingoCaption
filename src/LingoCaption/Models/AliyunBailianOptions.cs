@@ -4,6 +4,7 @@ namespace LingoCaption.Models;
 public sealed class AliyunBailianOptions
 {
     public string ApiKey { get; init; } = string.Empty;
+    public string Endpoint { get; init; } = string.Empty;
     public string WorkspaceId { get; init; } = string.Empty;
     public string Region { get; init; } = "cn-beijing";
     public string Model { get; init; } = "qwen3.5-livetranslate-flash-realtime";
@@ -13,19 +14,15 @@ public sealed class AliyunBailianOptions
         if (string.IsNullOrWhiteSpace(ApiKey))
         {
             throw new InvalidOperationException(
-                "项目配置缺少阿里云百炼 API Key，请由开发者配置 appsettings.local.json。");
+                "尚未配置阿里云百炼 API Key，请在左侧“API 配置”中填写，或配置 appsettings.local.json。");
         }
 
-        if (string.IsNullOrWhiteSpace(WorkspaceId))
+        if (!AliyunBailianEndpoint.TryValidateApiKey(ApiKey, out _, out var apiKeyError))
         {
-            throw new InvalidOperationException(
-                "项目配置缺少阿里云百炼业务空间 ID，请由开发者配置 appsettings.local.json。");
+            throw new InvalidOperationException(apiKeyError);
         }
 
-        if (Region is not ("cn-beijing" or "ap-southeast-1"))
-        {
-            throw new InvalidOperationException("阿里云百炼地域仅支持 cn-beijing 或 ap-southeast-1。");
-        }
+        _ = AliyunBailianEndpoint.Resolve(Endpoint, WorkspaceId, Region);
 
         if (string.IsNullOrWhiteSpace(sessionModel ?? Model))
         {
@@ -38,20 +35,33 @@ public sealed class AliyunBailianOptions
         Validate(sessionModel);
 
         var model = sessionModel ?? Model;
-
-        // 业务空间与地域共同组成专属 WebSocket 主机名，模型通过查询参数选择。
-        var host = $"{WorkspaceId.Trim()}.{Region}.maas.aliyuncs.com";
-        if (Uri.CheckHostName(host) == UriHostNameType.Unknown)
-        {
-            throw new InvalidOperationException("阿里云百炼业务空间 ID 格式无效。");
-        }
+        var resolved = AliyunBailianEndpoint.Resolve(Endpoint, WorkspaceId, Region);
 
         return new UriBuilder
         {
             Scheme = "wss",
-            Host = host,
+            Host = resolved.Host,
             Path = "/api-ws/v1/realtime",
             Query = $"model={Uri.EscapeDataString(model.Trim())}"
         }.Uri;
+    }
+
+    internal IEnumerable<string> GetRedactionValues()
+    {
+        if (!string.IsNullOrWhiteSpace(ApiKey))
+        {
+            yield return ApiKey.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(WorkspaceId))
+        {
+            yield return WorkspaceId.Trim();
+        }
+
+        if (AliyunBailianEndpoint.TryParse(Endpoint, out var parsed, out _)
+            && !string.IsNullOrWhiteSpace(parsed!.WorkspaceId))
+        {
+            yield return parsed.WorkspaceId;
+        }
     }
 }

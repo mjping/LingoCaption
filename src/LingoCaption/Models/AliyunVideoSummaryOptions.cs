@@ -4,6 +4,7 @@ namespace LingoCaption.Models;
 public sealed class AliyunVideoSummaryOptions
 {
     public string ApiKey { get; init; } = string.Empty;
+    public string Endpoint { get; init; } = string.Empty;
     public string WorkspaceId { get; init; } = string.Empty;
     public string Region { get; init; } = "cn-beijing";
     public string TranscriptionModel { get; init; } = "qwen3-asr-flash-filetrans";
@@ -14,36 +15,28 @@ public sealed class AliyunVideoSummaryOptions
         if (string.IsNullOrWhiteSpace(ApiKey))
         {
             throw new InvalidOperationException(
-                "项目配置缺少阿里云百炼 API Key，请由开发者配置 appsettings.local.json。");
+                "尚未配置阿里云百炼 API Key，请在左侧“API 配置”中填写，或配置 appsettings.local.json。");
         }
 
-        if (string.IsNullOrWhiteSpace(WorkspaceId))
+        if (!AliyunBailianEndpoint.TryValidateApiKey(ApiKey, out _, out var apiKeyError))
         {
-            throw new InvalidOperationException(
-                "项目配置缺少阿里云百炼业务空间 ID，请由开发者配置 appsettings.local.json。");
+            throw new InvalidOperationException(apiKeyError);
         }
 
-        if (Region is not ("cn-beijing" or "ap-southeast-1"))
-        {
-            throw new InvalidOperationException("阿里云百炼地域仅支持 cn-beijing 或 ap-southeast-1。");
-        }
+        _ = AliyunBailianEndpoint.Resolve(Endpoint, WorkspaceId, Region);
 
         if (string.IsNullOrWhiteSpace(TranscriptionModel)
             || string.IsNullOrWhiteSpace(SummaryModel))
         {
             throw new InvalidOperationException("视频总结模型配置无效。");
         }
-
-        _ = CreateWorkspaceEndpoint("/");
     }
 
     public Uri CreateUploadPolicyEndpoint()
     {
         Validate();
-        var host = Region == "cn-beijing"
-            ? "dashscope.aliyuncs.com"
-            : "dashscope-intl.aliyuncs.com";
-        return new UriBuilder(Uri.UriSchemeHttps, host)
+        var resolved = AliyunBailianEndpoint.Resolve(Endpoint, WorkspaceId, Region);
+        return new UriBuilder(Uri.UriSchemeHttps, resolved.UploadPolicyHost)
         {
             Path = "/api/v1/uploads",
             Query = $"action=getPolicy&model={Uri.EscapeDataString(TranscriptionModel)}"
@@ -69,14 +62,28 @@ public sealed class AliyunVideoSummaryOptions
         return CreateWorkspaceEndpoint("/compatible-mode/v1/chat/completions");
     }
 
-    private Uri CreateWorkspaceEndpoint(string path)
+    internal IEnumerable<string> GetRedactionValues()
     {
-        var host = $"{WorkspaceId.Trim()}.{Region}.maas.aliyuncs.com";
-        if (Uri.CheckHostName(host) == UriHostNameType.Unknown)
+        if (!string.IsNullOrWhiteSpace(ApiKey))
         {
-            throw new InvalidOperationException("阿里云百炼业务空间 ID 格式无效。");
+            yield return ApiKey.Trim();
         }
 
-        return new UriBuilder(Uri.UriSchemeHttps, host) { Path = path }.Uri;
+        if (!string.IsNullOrWhiteSpace(WorkspaceId))
+        {
+            yield return WorkspaceId.Trim();
+        }
+
+        if (AliyunBailianEndpoint.TryParse(Endpoint, out var parsed, out _)
+            && !string.IsNullOrWhiteSpace(parsed!.WorkspaceId))
+        {
+            yield return parsed.WorkspaceId;
+        }
+    }
+
+    private Uri CreateWorkspaceEndpoint(string path)
+    {
+        var resolved = AliyunBailianEndpoint.Resolve(Endpoint, WorkspaceId, Region);
+        return new UriBuilder(Uri.UriSchemeHttps, resolved.Host) { Path = path }.Uri;
     }
 }
