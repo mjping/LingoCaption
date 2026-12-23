@@ -160,8 +160,9 @@ public partial class VideoSummaryView : UserControl
         e.Handled = true;
         DropHintBorder.Visibility = Visibility.Visible;
         DropHintBorder.BorderBrush = (Brush)FindResource(canDrop ? "PrimaryBrush" : "DangerBrush");
-        DropHintBorder.Background = new SolidColorBrush(
-            canDrop ? Color.FromRgb(242, 246, 255) : Color.FromRgb(255, 244, 244));
+        DropHintBorder.Background = canDrop
+            ? (Brush)FindResource("PrimarySoftBrush")
+            : new SolidColorBrush(Color.FromRgb(255, 244, 244));
         DropHintText.Text = canDrop ? "松开以选择该视频" : errorMessage;
     }
 

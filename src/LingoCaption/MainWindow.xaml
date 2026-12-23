@@ -9,6 +9,7 @@
         MinWidth="860"
         MinHeight="620"
         Background="{StaticResource WindowBrush}"
+        Foreground="{StaticResource TextPrimaryBrush}"
         FontFamily="Segoe UI, Microsoft YaHei UI"
         FontSize="14"
         WindowStartupLocation="CenterScreen"
@@ -31,7 +32,7 @@
                 <StackPanel Orientation="Horizontal" Margin="4,0,0,28">
                     <Image Width="30" Height="30" Source="Assets/LingoCaption.png"
                            RenderOptions.BitmapScalingMode="HighQuality" />
-                    <TextBlock Text="LingoCaption" Foreground="White" FontSize="16" FontWeight="SemiBold"
+                    <TextBlock Text="LingoCaption" Foreground="{StaticResource TextPrimaryBrush}" FontSize="16" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" />
                 </StackPanel>
                 <StackPanel Grid.Row="1">
@@ -55,7 +56,7 @@
                         <TextBlock Text="API 配置" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
                     </RadioButton>
                 </StackPanel>
-                <TextBlock Grid.Row="3" Text="实时字幕 · 视频总结" Foreground="#8590A3"
+                <TextBlock Grid.Row="3" Text="实时字幕 · 视频总结" Foreground="{StaticResource TextMutedBrush}"
                            FontSize="11" Margin="4,0,0,0" />
             </Grid>
         </Border>
@@ -87,9 +88,9 @@
                 <Border x:Name="StatusBadge" Grid.Column="1" Style="{StaticResource StatusBadgeStyle}"
                         VerticalAlignment="Center" Margin="18,0,0,0">
                     <StackPanel Orientation="Horizontal">
-                        <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#8994A5"
+                        <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="{StaticResource TextMutedBrush}"
                                  Margin="0,0,7,0" VerticalAlignment="Center" />
-                        <TextBlock x:Name="StatusText" Text="未启动" Foreground="#45546B" FontSize="13" />
+                        <TextBlock x:Name="StatusText" Text="未启动" Foreground="{StaticResource TextSecondaryBrush}" FontSize="13" />
                     </StackPanel>
                 </Border>
             </Grid>
