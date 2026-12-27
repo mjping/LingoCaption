@@ -1,96 +1,62 @@
 # LingoCaption
 
-LingoCaption 是一个 Windows 11 桌面应用 MVP：既可以捕获电脑正在播放的声音并生成实时字幕，也可以融合本地视频的语音与关键帧生成结构化中文 Markdown 总结。
+简体中文 | [English](README.en.md)
 
-## 已实现
+Windows 11 实时字幕翻译与本地视频 AI 总结桌面工具，支持**浏览器字幕优先读取**与**系统音频回环**。
 
-- WASAPI 系统回环音频捕获，不需要“立体声混音”设备
-- 浏览器字幕优先：Chrome / Edge 扩展读取标准文本轨及四个站点的字幕数据或字幕区域，按视频进度显示；不可用时自动回退系统音频
-- 浏览器文本翻译使用独立配置的 `qwen-mt-flash`，支持提前翻译、会话缓存、暂停/跳转同步及手动选轨；选择目标语言轨直接显示
-- 实时翻译：使用 `qwen3.5-livetranslate-flash-realtime` 输出目标语言字幕
-- 实时字幕：使用 `qwen3-asr-flash-realtime` 直接输出语音识别结果
-- 翻译原文默认关闭；单语自动检测仅首段临时请求，开启后才持续请求并显示识别原文
-- 单语视频自动检测首段语种并锁定本次会话，多语言内容可选择持续自动检测
-- 透明、置顶、鼠标穿透的字幕窗口
-- 模式、语言、字幕字号、原文显示、启动与停止控制
-- 均衡、快速响应、长句优先三档服务端 VAD 断句方式
-- 会话级片段完整率、响应延迟、音频丢失与服务异常诊断
-- 云端连接意外中断后自动重连 3 次，重试耗尽后恢复为可重新启动状态
-- 一键复制本次最终字幕，便于与标准文本进行准确率对照
-- 导入 MP4、MKV、WebM、MOV 等本地视频，融合默认音轨与稀疏关键帧生成中文 Markdown 总结
-- 视频关键帧采用本地自适应分析，并提供快速、均衡、精细三档分析强度
-- 视频报告包含内容概述、核心要点、带时间戳章节、代表画面和结论，不保存完整转写
-- 服务凭据由开发者配置，普通用户界面不显示密钥输入
-- 会话结束、异常和应用关闭时安全释放资源
+## 🤖 AI 一键部署与启动
 
-## 环境
+将下方提示词发给具备终端能力的 AI 助手（Claude Code / Codex / Cursor / Antigravity 等），即可自动拉取代码、安装依赖并启动：
 
-- Windows 11 x64
-- .NET 10 SDK
-- 阿里云百炼华北 2（北京）业务空间、API Key
+```text
+请帮我在当前 Windows 11 电脑上部署并启动 LingoCaption（https://github.com/mjping/LingoCaption）：
 
-## 开发者配置
-
-复制本地配置模板：
-
-```powershell
-Copy-Item .\src\LingoCaption\appsettings.local.example.json `
-  .\src\LingoCaption\appsettings.local.json
+1. 检查环境：确认本机为 Windows 11 x64 且已安装 .NET 10 SDK（未安装则指导或用 winget 安装）。
+2. 克隆仓库并询问我两个可选项：
+   - 是否需要「本地视频 AI 总结」：如需要，执行 .\tools\Get-FFmpeg.ps1 自动下载校验 FFmpeg 运行组件。
+   - 是否需要「浏览器字幕优先」：如需要，引导我在 Chrome / Edge 开发者模式加载 browser-extension 目录，拿到 32 位扩展 ID 后帮我执行 .\tools\Register-BrowserBridge.ps1 -ExtensionId '<扩展ID>'。
+3. 执行 dotnet run --project .\src\LingoCaption\LingoCaption.csproj 启动程序，并提示我在软件内「API 配置」页填入阿里云百炼（国内 dashscope.aliyuncs.com 或国际 dashscope-intl.aliyuncs.com）API Key 后测试连接即可使用。
 ```
 
-在 `appsettings.local.json` 中填写百炼 API Key 和业务空间 ID。该文件已被 Git 忽略，不得提交真实凭据。模型和地域的非敏感默认值位于 `appsettings.json`。
+## 核心特性
 
-视频总结需要 FFmpeg 9.0.1 LGPL shared 运行组件。开发环境执行：
+- **浏览器字幕优先 + 系统音频回环**：配套 Chrome / Edge 扩展优先直读网页字幕（支持标准 TextTrack 及 YouTube、Bilibili、Coursera、Udemy），无字幕时自动回退 WASAPI 系统回环（无需“立体声混音”）。
+- **实时字幕与翻译悬浮窗**：透明、置顶、鼠标穿透，支持自动语种检测、多档断句灵敏度与一键复制最终字幕。
+- **本地视频 AI 总结**：导入 MP4 / MKV / WebM / MOV，本地提取音轨与自适应关键帧，输出带时间戳章节与代表画面的 Markdown 总结（不上传完整视频）。
+- **应用内 API 配置**：在软件「API 配置」页直接填写阿里云百炼 / Model Studio API Key 与端点，支持连通性测试并加密保存在当前用户本地（同时兼容国内 `cn-beijing` 与国际 `ap-southeast-1` 端点）。
+
+## 快速开始
+
+**环境要求**：Windows 11 x64、`.NET 10 SDK`、阿里云百炼（Model Studio）API Key。
 
 ```powershell
+git clone https://github.com/mjping/LingoCaption.git
+cd LingoCaption
+
+# 可选：仅「本地视频 AI 总结」需要，自动下载并校验 FFmpeg 运行组件
 .\tools\Get-FFmpeg.ps1
-```
 
-脚本从 FFmpeg 官网列出的 BtbN Windows 构建源下载固定版本，校验 SHA-256 后安装到 Git 忽略目录；构建和发布会把该运行组件复制到应用的 `ffmpeg` 子目录。发布时同时保留 `FFmpeg-NOTICE.txt` 和 `COPYING.LGPLv3`。未安装组件时，实时字幕仍可使用，视频总结会给出明确提示。
-
-桌面程序中的本地配置无法防止有本机访问权限的用户提取长期密钥。本方案适合内部使用和 MVP；公开分发前，应改为由受控后端持有百炼密钥，桌面端只连接该后端。
-
-## 运行
-
-```powershell
-dotnet restore .\LingoCaption.sln
+# 启动桌面应用
 dotnet run --project .\src\LingoCaption\LingoCaption.csproj
 ```
 
-浏览器字幕需要另外加载扩展并注册当前用户的桥接进程。按[浏览器字幕安装与验收说明](docs/browser-subtitles.md)配置后，先在扩展中绑定视频，再在桌面选择“自动优先字幕”或“仅浏览器字幕”开始会话。切换标签页不会改变绑定对象。“系统音频”保留原有语音链路。四个站点已经提供适配代码，真实站点兼容性仍以文档中的验证状态为准。
+启动后进入左侧 **「API 配置」**：
+- 填入 API Key 与端点（国内标准端点：`https://dashscope.aliyuncs.com/compatible-mode/v1`；国际标准端点：`https://dashscope-intl.aliyuncs.com/compatible-mode/v1`；或百炼业务空间地址），点击测试连接并保存即可开始使用。
+- 开发者也可复制 `src\LingoCaption\appsettings.local.example.json` 为 `appsettings.local.json` 进行本地配置（已被 Git 忽略）。
+
+## 浏览器字幕优先（可选）
+
+1. 在 `chrome://extensions` 或 `edge://extensions` 开启开发者模式，加载仓库中的 `browser-extension` 目录并记下 32 位扩展 ID。
+2. 在仓库根目录注册用户级 Native Messaging 桥接（免管理员权限）：
+
+```powershell
+.\tools\Register-BrowserBridge.ps1 -ExtensionId '<你的32位扩展ID>'
+```
+
+3. 播放网页视频后先在扩展中绑定视频，再在桌面端选择「自动优先字幕」或「仅浏览器字幕」开始会话。详细说明与卸载方法见 [docs/browser-subtitles.md](docs/browser-subtitles.md)。
 
 ## 测试
 
 ```powershell
 dotnet test .\LingoCaption.sln
 ```
-
-普通用户在“字幕工作台”选择模式、音频语言和字幕断句场景：实时翻译还需选择目标语言，可按需开启识别原文；实时字幕只显示识别语言选项。“自动检测一次”会在首个有效语音片段后锁定本次会话的源语言，适合单语视频；多语种内容可改选“持续自动检测”。“日常使用”适合多数视频和会议，“尽快确认一句”适合短句对话和直播，“尽量保留长句”适合课程和演讲。每个选项会直接提示速度与拆句风险；设置完成后点击“开始翻译”或“开始字幕”。运行中会锁定协议相关选项，停止后可再次修改。每次启动都会恢复为源语言自动检测、目标语言中文，语言选择不会写入用户偏好；模式、断句方式、原文显示和字幕字号仍会在下次启动时恢复。
-
-在左侧选择“视频总结”，可点击“选择视频”或将单个视频文件拖入“本地视频”区域，再选择 `.md` 报告保存位置。拖放只会选择本地文件，仍需点击“开始总结”才会处理。应用会在本地提取 16 kHz 单声道 AAC 音轨并上传到阿里云百炼临时存储。画面分析先以低清灰度帧预扫描变化和 FFmpeg 场景切换，再按每个 10 分钟分块的自适应阈值筛选稳定画面、去除近似重复并补足时间覆盖；预扫描帧不会保存或上传，只有最终入选的关键帧会以 Base64 发送给多模态总结模型，完整视频不会上传。
-
-“分析强度”每次启动默认恢复为“均衡”，不会写入用户设置；运行期间不可修改。“快速”每 10 分钟最多 18 张，适合静态内容或快速预览；“均衡”最多 36 张，兼顾信息覆盖与请求成本；“精细”最多 60 张，适合课件、屏幕操作和快剪内容。实际帧数由新增信息量决定，静止或重复画面不会为了达到上限而重复提交。静音视频会跳过语音转写并仅分析画面。报告保存为 Markdown 和同名 `.assets` 代表画面目录。临时音频 URL 通常 48 小时后失效；取消本地任务不会取消已经提交的云端转写。视频总结与实时字幕同一时刻只能运行一个。
-
-百炼临时存储使用单次 OSS 表单上传，不提供分片或断点续传。Windows 版使用系统自带的 `curl.exe` 执行这一段上传，以规避部分网络环境中 .NET `HttpClient` 长连接约 30 秒后被复位的问题；临时凭证仅通过子进程标准输入传递，不写入命令行或日志。网络中断或上传凭证过期时，应用会重新申请凭证并整文件重传，最多自动重试 2 次；公开发布或弱网环境应改用自有 OSS Bucket 的分片上传能力。
-
-“本次会话诊断”显示服务端正常完成的片段比例、首条稳定结果响应、估算句末等待、音频队列丢失和服务异常。片段完整率只反映结果是否正常完成，不代表文字内容准确率；真实准确率需要复制最终字幕并与同一段音频的人工标准文本对照。
-
-翻译模式关闭原文且使用“自动检测一次”时，客户端只为首个有效片段临时请求 ASR 以取得语种，锁定后立即关闭额外的原文输出；固定语言或持续自动检测时不会为隐藏的原文额外请求 ASR。开启原文会持续产生识别输出。字幕模式只建立 ASR 会话，不请求翻译内容。实际计费与配额以阿里云百炼当前规则为准。
-
-系统通知和其他应用的声音也会进入系统回环流。DRM 保护内容、独占模式音频以及部分独占全屏程序可能无法捕获或覆盖显示。
-
-## 项目结构
-
-- `Audio`：WASAPI 捕获
-- `Browser`：当前用户命名管道字幕来源
-- `Translation`：可替换的语音字幕接口和阿里云百炼翻译/识别实现
-- `Media`：FFmpeg 视频探测、音轨提取与关键帧采样
-- `Services`：会话协调、应用配置与用户偏好持久化
-- `Models`：配置、语言和字幕数据
-- `OverlayWindow`：透明字幕窗口
-- `tests/LingoCaption.Tests`：分页、流式协议和断线重连测试
-- `src/LingoCaption.BrowserProtocol`：扩展/桥接/桌面共享的版本化字幕消息和帧协议
-- `src/LingoCaption.NativeHost`：Native Messaging 独立桥接进程
-- `browser-extension`：Manifest V3 扩展、站点适配器和浏览器测试
-
-完整的组件关系、实时数据流和生命周期说明见[项目架构](docs/architecture.md)。
