@@ -67,3 +67,7 @@ In the app, open the **API Configuration (`API 配置`)** tab on the left:
 ```powershell
 dotnet test .\LingoCaption.sln
 ```
+
+## License
+
+This project is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE). Any distribution of modified versions, or operating a modified version over a network service, must provide the corresponding complete source code under AGPL-3.0.

@@ -60,3 +60,7 @@ dotnet run --project .\src\LingoCaption\LingoCaption.csproj
 ```powershell
 dotnet test .\LingoCaption.sln
 ```
+
+## 开源协议
+
+本项目基于 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 开源。任何对本项目的修改分发，或基于修改版提供网络服务，均须遵循 AGPL-3.0 条款公开完整源代码。
